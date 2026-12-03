@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
+import altair as alt
 from streamlit_gsheets import GSheetsConnection
 
 KCAL_PER_KG = 7716.0
@@ -294,3 +295,81 @@ def get_progress_summary(df_log: pd.DataFrame) -> dict:
         "remaining": abs(latest_w - df_log.iloc[-1]["Goal (kg)"]),
         "days_logged": len(df_log)
     }
+
+def build_weight_vs_goal_chart(
+    df: pd.DataFrame,
+    x_col: str,
+    weight_col: str,
+    goal_col: str
+) -> alt.Chart:
+    """Builds a scatter plot of logged weight with a dashed goal reference line."""
+    y_min = float(df[goal_col].min()) - 2.0
+    y_max = float(max(df[weight_col].max(), df[goal_col].max())) + 2.0
+
+    points = (
+        alt.Chart(df)
+        .mark_circle(size=90, color="#2E86DE")
+        .encode(
+            x=alt.X(f"{x_col}:T", title=x_col),
+            y=alt.Y(
+                f"{weight_col}:Q",
+                scale=alt.Scale(domain=[y_min, y_max]),
+                title="Weight (kg)"
+            ),
+            tooltip=[
+                alt.Tooltip(f"{x_col}:T", title=x_col),
+                alt.Tooltip(f"{weight_col}:Q", format=".2f", title="Weight (kg)"),
+                alt.Tooltip(f"{goal_col}:Q", format=".2f", title="Goal (kg)")
+            ]
+        )
+    )
+
+    target_line = (
+        alt.Chart(df)
+        .mark_rule(color="#2ECC71", strokeDash=[6, 4], size=2)
+        .encode(y=alt.Y(f"{goal_col}:Q"))
+    )
+
+    return (points + target_line).interactive()
+
+
+def build_deficit_scatter_chart(
+    df: pd.DataFrame,
+    x_col: str,
+    deficit_col: str
+) -> alt.Chart:
+    """Builds a color-coded scatter plot of net calorie deficit around a 0 maintenance line."""
+    plot_df = df.copy()
+    plot_df["Status"] = plot_df[deficit_col].apply(
+        lambda x: "Deficit (Loss)" if x >= 0 else "Surplus (Gain)"
+    )
+
+    points = (
+        alt.Chart(plot_df)
+        .mark_circle(size=90)
+        .encode(
+            x=alt.X(f"{x_col}:T", title=x_col),
+            y=alt.Y(f"{deficit_col}:Q", title="Net Calorie Deficit (kcal)"),
+            color=alt.Color(
+                "Status:N",
+                scale=alt.Scale(
+                    domain=["Deficit (Loss)", "Surplus (Gain)"],
+                    range=["#2ECC71", "#E74C3C"]
+                ),
+                title=""
+            ),
+            tooltip=[
+                alt.Tooltip(f"{x_col}:T", title=x_col),
+                alt.Tooltip(f"{deficit_col}:Q", format=",.0f", title="Net Deficit (kcal)"),
+                alt.Tooltip("Status:N", title="Status")
+            ]
+        )
+    )
+
+    zero_line = (
+        alt.Chart(pd.DataFrame({"y": [0]}))
+        .mark_rule(color="#888888", strokeDash=[4, 4], size=1.5)
+        .encode(y="y:Q")
+    )
+
+    return (points + zero_line).interactive()

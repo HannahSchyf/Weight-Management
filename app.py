@@ -9,8 +9,9 @@ from utils import (
     get_progress_summary,
     get_weekly_aggregated_df,
     load_log,
-    save_log,
-    upsert_daily_entry
+    upsert_daily_entry,
+    build_weight_vs_goal_chart,
+    build_deficit_scatter_chart
 )
 
 st.set_page_config(
@@ -24,7 +25,7 @@ st.title("⚖️ Daily Weight & Goal Tracker")
 df_log = load_log()
 defaults = get_latest_defaults(df_log)
 
-tab_log, tab_progress = st.tabs(["📝 Daily Log & Week Insights", "📈 Daily & Weekly Plots"])
+tab_log, tab_progress = st.tabs(["Log & Insights", "Trends & Charts"])
 
 # ==========================================
 # TAB 1: DAILY ENTRY & CURRENT WEEK INSIGHTS
@@ -178,8 +179,6 @@ with tab_log:
 # TAB 2: DAILY & WEEKLY PLOTS
 # ==========================================
 with tab_progress:
-    st.subheader("📈 Daily & Weekly Progress")
-
     if df_log.empty:
         st.info("Your Google Sheet is empty. Save your first day in the **Daily Log & Week Insights** tab to see charts.")
     else:
@@ -192,56 +191,49 @@ with tab_progress:
 
         view_mode = st.radio(
             "Chart View",
-            ["📅 Daily Plots", "🗓️ Weekly Averages & Totals (Mon–Sun)"],
+            ["Daily Plots", "Weekly Averages & Totals (Mon–Sun)"],
             horizontal=True
         )
 
-        if view_mode == "📅 Daily Plots":
-            daily_df = df_log.set_index("Date")
-
+        if view_mode == "Daily Plots":
             st.markdown("#### Daily Weight vs. Goal (kg)")
-            st.line_chart(daily_df[["Weight (kg)", "Goal (kg)"]])
+            st.caption("Blue dots = logged daily weight; dashed green line = goal weight.")
+            st.altair_chart(
+                build_weight_vs_goal_chart(df_log, "Date", "Weight (kg)", "Goal (kg)"),
+                use_container_width=True
+            )
 
             st.markdown("#### Daily Net Calorie Deficit (kcal)")
-            st.caption("Positive bars = caloric deficit; Negative bars = caloric surplus.")
-            st.bar_chart(daily_df[["Daily Deficit (kcal)"]])
+            st.caption("Above 0 = caloric deficit (weight loss); below 0 = caloric surplus (weight gain).")
+            st.altair_chart(
+                build_deficit_scatter_chart(df_log, "Date", "Daily Deficit (kcal)"),
+                use_container_width=True
+            )
 
             st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
-            st.bar_chart(daily_df[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
+            st.bar_chart(df_log.set_index("Date")[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
 
         else:
-            weekly_df = get_weekly_aggregated_df(df_log)
+            weekly_df = get_weekly_aggregated_df(df_log).reset_index()
 
             st.markdown("#### Weekly Average Weight vs. Goal (kg)")
-            st.line_chart(weekly_df[["Avg Weight (kg)", "Goal (kg)"]])
+            st.caption("Blue dots = weekly average weight; dashed green line = goal weight.")
+            st.altair_chart(
+                build_weight_vs_goal_chart(weekly_df, "Week Starting", "Avg Weight (kg)", "Goal (kg)"),
+                use_container_width=True
+            )
 
             st.markdown("#### Total Weekly Net Calorie Deficit (kcal)")
-            st.bar_chart(weekly_df[["Total Weekly Deficit (kcal)"]])
+            st.caption("Above 0 = weekly caloric deficit; below 0 = weekly caloric surplus.")
+            st.altair_chart(
+                build_deficit_scatter_chart(weekly_df, "Week Starting", "Total Weekly Deficit (kcal)"),
+                use_container_width=True
+            )
 
             st.markdown("#### Avg. Daily Calorie Intake (kcal)")
-            st.bar_chart(weekly_df[["Avg Daily Intake (kcal)"]])
+            st.bar_chart(weekly_df.set_index("Week Starting")[["Avg Daily Intake (kcal)"]])
 
             st.markdown("#### Weekly Summary Table")
-            display_wk = weekly_df.reset_index()
+            display_wk = weekly_df.copy()
             display_wk["Week Starting"] = display_wk["Week Starting"].dt.strftime("%Y-%m-%d")
             st.dataframe(display_wk.round(2), use_container_width=True, hide_index=True)
-
-        # --- EDITABLE DAILY LOG ---
-        st.divider()
-        st.markdown("#### Daily Google Sheet History (Editable)")
-        st.caption("Edit any day's numbers or delete rows directly, then tap **Sync Changes to Sheet**.")
-        display_df = df_log.copy()
-        display_df["Date"] = display_df["Date"].dt.strftime("%Y-%m-%d")
-
-        edited_df = st.data_editor(
-            display_df,
-            num_rows="dynamic",
-            use_container_width=True,
-            key="gsheet_editor"
-        )
-
-        if st.button("🔄 Sync Changes to Sheet"):
-            with st.spinner("Updating Google Sheet..."):
-                save_log(edited_df)
-            st.success("Google Sheet updated!")
-            st.rerun()
