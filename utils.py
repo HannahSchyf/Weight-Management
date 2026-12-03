@@ -264,7 +264,6 @@ def get_current_week_insights(
 def get_weekly_aggregated_df(df_log: pd.DataFrame) -> pd.DataFrame:
     """Groups daily logs into Monday-starting weeks for weekly progress plots."""
     df = df_log.copy()
-    # Floor every date to its Monday (W-MON period start)
     df["Week Starting"] = df["Date"] - pd.to_timedelta(df["Date"].dt.weekday, unit="D")
 
     weekly = (
@@ -282,8 +281,8 @@ def get_weekly_aggregated_df(df_log: pd.DataFrame) -> pd.DataFrame:
         )
         .sort_index()
     )
+    weekly["Estimated Weekly Loss (kg)"] = weekly["Total Weekly Deficit (kcal)"] / KCAL_PER_KG
     return weekly
-
 
 def get_progress_summary(df_log: pd.DataFrame) -> dict:
     """Computes top-level KPI metrics from the historical log."""
@@ -336,11 +335,13 @@ def build_weight_vs_goal_chart(
 def build_deficit_scatter_chart(
     df: pd.DataFrame,
     x_col: str,
-    deficit_col: str
+    value_col: str,
+    y_title: str = "Net Calorie Deficit (kcal)",
+    val_format: str = ",.0f"
 ) -> alt.Chart:
-    """Builds a color-coded scatter plot of net calorie deficit around a 0 maintenance line."""
+    """Builds a color-coded scatter plot around a 0 maintenance line."""
     plot_df = df.copy()
-    plot_df["Status"] = plot_df[deficit_col].apply(
+    plot_df["Status"] = plot_df[value_col].apply(
         lambda x: "Deficit (Loss)" if x >= 0 else "Surplus (Gain)"
     )
 
@@ -349,7 +350,7 @@ def build_deficit_scatter_chart(
         .mark_circle(size=90)
         .encode(
             x=alt.X(f"{x_col}:T", title=x_col),
-            y=alt.Y(f"{deficit_col}:Q", title="Net Calorie Deficit (kcal)"),
+            y=alt.Y(f"{value_col}:Q", title=y_title),
             color=alt.Color(
                 "Status:N",
                 scale=alt.Scale(
@@ -360,7 +361,7 @@ def build_deficit_scatter_chart(
             ),
             tooltip=[
                 alt.Tooltip(f"{x_col}:T", title=x_col),
-                alt.Tooltip(f"{deficit_col}:Q", format=",.0f", title="Net Deficit (kcal)"),
+                alt.Tooltip(f"{value_col}:Q", format=val_format, title=y_title),
                 alt.Tooltip("Status:N", title="Status")
             ]
         )
@@ -373,3 +374,33 @@ def build_deficit_scatter_chart(
     )
 
     return (points + zero_line).interactive()
+
+def get_progress_summary(df_log: pd.DataFrame) -> dict:
+    """Calculates overall progress and cumulative theoretical weight from first entry."""
+    df_sorted = df_log.sort_values("Date").reset_index(drop=True)
+
+    first_weight = float(df_sorted["Weight (kg)"].iloc[0])
+    latest_weight = float(df_sorted["Weight (kg)"].iloc[-1])
+    latest_goal = float(df_sorted["Goal (kg)"].iloc[-1])
+
+    total_change = latest_weight - first_weight
+    remaining = latest_weight - latest_goal
+    days_logged = len(df_sorted)
+
+    # Sum all logged daily deficits (kcal) -> convert to kg -> subtract from starting weight
+    total_deficit_kcal = float(df_sorted["Daily Deficit (kcal)"].sum())
+    expected_loss_kg = total_deficit_kcal / KCAL_PER_KG
+    expected_weight = first_weight - expected_loss_kg
+    scale_variance = latest_weight - expected_weight  # Negative = ahead of math; Positive = water retention/variance
+
+    return {
+        "first_weight": first_weight,
+        "latest_weight": latest_weight,
+        "latest_goal": latest_goal,
+        "total_change": total_change,
+        "remaining": remaining,
+        "days_logged": days_logged,
+        "expected_loss_kg": expected_loss_kg,
+        "expected_weight": expected_weight,
+        "scale_variance": scale_variance
+    }

@@ -11,7 +11,8 @@ from utils import (
     load_log,
     upsert_daily_entry,
     build_weight_vs_goal_chart,
-    build_deficit_scatter_chart
+    build_deficit_scatter_chart,
+    get_progress_summary
 )
 
 st.set_page_config(
@@ -26,6 +27,10 @@ df_log = load_log()
 defaults = get_latest_defaults(df_log)
 
 tab_log, tab_progress = st.tabs(["Log & Insights", "Trends & Charts"])
+
+df_log = load_log()
+defaults = get_latest_defaults(df_log)
+summary = get_progress_summary(df_log) if not df_log.empty else None
 
 # ==========================================
 # TAB 1: DAILY ENTRY & CURRENT WEEK INSIGHTS
@@ -159,6 +164,25 @@ with tab_log:
         w5.metric("Week Extra Steps", f"{wk['total_steps']:,.0f}")
         w6.metric("Days Tracked", f"{wk['days_logged']} / 7")
 
+        # --- THEORETICAL VS. ACTUAL WEIGHT BANNER ---
+        st.divider()
+        exp_w = summary["expected_weight"]
+        act_w = summary["latest_weight"]
+        var_w = summary["scale_variance"]
+
+        banner_text = (
+            f"**Cumulative Deficit Check (from {summary['first_weight']:.1f} kg start):** "
+            f"Expected Weight: **{exp_w:.2f} kg** ({summary['expected_loss_kg']:+.2f} kg net deficit)  |  "
+            f"Actual Scale Weight: **{act_w:.2f} kg** ({var_w:+.2f} kg difference)"
+        )
+
+        if abs(var_w) <= 0.5:
+            st.success(f"✅ {banner_text} — Tracking closely with your logged calorie math!")
+        elif var_w < -0.5:
+            st.info(f"📉 {banner_text} — Scale is **{abs(var_w):.2f} kg lower** than predicted by your deficits.")
+        else:
+            st.warning(f"💧 {banner_text} — Scale is **{var_w:.2f} kg higher** than predicted (often normal water retention, sodium, or unlogged snacks).")
+
     # --- SAVE BUTTON ---
     st.divider()
     if st.button(f"☁️ Save {entry_date.strftime('%b %d')} to Google Sheets", type="primary", use_container_width=True):
@@ -174,6 +198,25 @@ with tab_log:
             )
         st.toast(f"Saved entry for {entry_date}!", icon="✅")
         st.rerun()
+if summary is not None:
+        st.divider()
+        exp_w = summary["expected_weight"]
+        act_w = summary["latest_weight"]
+        var_w = summary["scale_variance"]
+
+        banner_text = (
+            f"**Cumulative Deficit Check (from {summary['first_weight']:.1f} kg start):** "
+            f"Expected Weight: **{exp_w:.2f} kg** ({summary['expected_loss_kg']:+.2f} kg net deficit)  |  "
+            f"Actual Scale Weight: **{act_w:.2f} kg** ({var_w:+.2f} kg difference)"
+        )
+
+        if abs(var_w) <= 0.5:
+            st.success(f"✅ {banner_text} — Tracking closely with your logged calorie math!")
+        elif var_w < -0.5:
+            st.info(f"📉 {banner_text} — Scale is **{abs(var_w):.2f} kg lower** than predicted by your deficits.")
+        else:
+            st.warning(f"💧 {banner_text} — Scale is **{var_w:.2f} kg higher** than predicted (often normal water retention, sodium, or unlogged snacks).")
+
 
 # ==========================================
 # TAB 2: DAILY & WEEKLY PLOTS
@@ -196,22 +239,31 @@ with tab_progress:
         )
 
         if view_mode == "Daily Plots":
+            daily_df = df_log.copy()
+            daily_df["Estimated Daily Loss (kg)"] = daily_df["Daily Deficit (kcal)"] / 7716.0
+
             st.markdown("#### Daily Weight vs. Goal (kg)")
             st.caption("Blue dots = logged daily weight; dashed green line = goal weight.")
             st.altair_chart(
-                build_weight_vs_goal_chart(df_log, "Date", "Weight (kg)", "Goal (kg)"),
+                build_weight_vs_goal_chart(daily_df, "Date", "Weight (kg)", "Goal (kg)"),
                 use_container_width=True
             )
 
-            st.markdown("#### Daily Net Calorie Deficit (kcal)")
-            st.caption("Above 0 = caloric deficit (weight loss); below 0 = caloric surplus (weight gain).")
+            st.markdown("#### Estimated Daily Weight Loss / Gain (kg)")
+            st.caption("Above 0 = estimated weight loss (kg); below 0 = estimated weight gain (kg).")
             st.altair_chart(
-                build_deficit_scatter_chart(df_log, "Date", "Daily Deficit (kcal)"),
+                build_deficit_scatter_chart(
+                    daily_df,
+                    x_col="Date",
+                    value_col="Estimated Daily Loss (kg)",
+                    y_title="Estimated Daily Loss (kg)",
+                    val_format="+.3f"
+                ),
                 use_container_width=True
             )
 
             st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
-            st.bar_chart(df_log.set_index("Date")[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
+            st.bar_chart(daily_df.set_index("Date")[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
 
         else:
             weekly_df = get_weekly_aggregated_df(df_log).reset_index()
@@ -223,10 +275,16 @@ with tab_progress:
                 use_container_width=True
             )
 
-            st.markdown("#### Total Weekly Net Calorie Deficit (kcal)")
-            st.caption("Above 0 = weekly caloric deficit; below 0 = weekly caloric surplus.")
+            st.markdown("#### Estimated Weekly Weight Loss / Gain (kg)")
+            st.caption("Above 0 = estimated weight loss (kg); below 0 = estimated weight gain (kg).")
             st.altair_chart(
-                build_deficit_scatter_chart(weekly_df, "Week Starting", "Total Weekly Deficit (kcal)"),
+                build_deficit_scatter_chart(
+                    weekly_df,
+                    x_col="Week Starting",
+                    value_col="Estimated Weekly Loss (kg)",
+                    y_title="Estimated Weekly Loss (kg)",
+                    val_format="+.2f"
+                ),
                 use_container_width=True
             )
 
@@ -237,3 +295,23 @@ with tab_progress:
             display_wk = weekly_df.copy()
             display_wk["Week Starting"] = display_wk["Week Starting"].dt.strftime("%Y-%m-%d")
             st.dataframe(display_wk.round(2), use_container_width=True, hide_index=True)
+
+        # --- EDITABLE DAILY LOG ---
+        st.divider()
+        with st.expander("Daily Google Sheet History", expanded=False):
+            st.caption("Edit any day's numbers or delete rows directly, then tap **Sync Changes to Sheet**.")
+            display_df = df_log.copy()
+            display_df["Date"] = display_df["Date"].dt.strftime("%Y-%m-%d")
+
+            edited_df = st.data_editor(
+                display_df,
+                num_rows="dynamic",
+                use_container_width=True,
+                key="gsheet_editor"
+            )
+
+            if st.button("🔄 Sync Changes to Sheet"):
+                with st.spinner("Updating Google Sheet..."):
+                    save_log(edited_df)
+                st.success("Google Sheet updated!")
+                st.rerun()
