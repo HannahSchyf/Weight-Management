@@ -1,115 +1,247 @@
+from datetime import date
 import streamlit as st
+from utils import (
+    MULTIPLIERS,
+    calculate_daily_metrics,
+    calculate_body_metrics,
+    get_current_week_insights,
+    get_latest_defaults,
+    get_progress_summary,
+    get_weekly_aggregated_df,
+    load_log,
+    save_log,
+    upsert_daily_entry
+)
 
-# Page config for clean mobile layout
 st.set_page_config(
-    page_title="Weight & Goal Estimator",
+    page_title="Daily Weight & Goal Tracker",
     page_icon="⚖️",
     layout="centered"
 )
 
-st.title("⚖️ Weight & Goal Estimator")
-st.caption("Auto-calculates TDEE, step burn, weekly weight change, and goal timeline (kg).")
+st.title("⚖️ Daily Weight & Goal Tracker")
 
-KCAL_PER_KG = 7716.0
+df_log = load_log()
+defaults = get_latest_defaults(df_log)
 
-# --- 1. BODY PROFILE ---
-with st.expander("1. Body Profile (for TDEE)", expanded=True):
-    col1, col2 = st.columns(2)
-    with col1:
-        sex = st.selectbox("Biological Sex", ["Male", "Female"])
-        height_cm = st.number_input("Height (cm)", min_value=100.0, max_value=250.0, value=175.0, step=0.5)
-    with col2:
-        age = st.number_input("Age (years)", min_value=10, max_value=110, value=30, step=1)
-        activity_label = st.selectbox(
-            "Baseline Activity",
-            [
-                "Sedentary (1.2x - Best)",
-                "Lightly Active (1.375x)",
-                "Moderately Active (1.55x)",
-                "Very Active (1.725x)",
-                "Extra Active (1.9x)"
-            ]
+tab_log, tab_progress = st.tabs(["📝 Daily Log & Week Insights", "📈 Daily & Weekly Plots"])
+
+# ==========================================
+# TAB 1: DAILY ENTRY & CURRENT WEEK INSIGHTS
+# ==========================================
+with tab_log:
+    with st.expander("Body Profile", expanded=False):
+        col1, col2 = st.columns(2)
+        with col1:
+            sex = st.selectbox("Biological Sex", ["Female", "Male"])
+            height_cm = st.number_input("Height (cm)", min_value=100.0, max_value=250.0, value=158.0, step=0.5)
+        with col2:
+            age = st.number_input("Age (years)", min_value=10, max_value=110, value=28, step=1)
+            activity_label = st.selectbox(
+                "Baseline Activity (Outside of dedicated exercise)",
+                list(MULTIPLIERS.keys())
+            )
+        st.caption("Keep Baseline Activity on **Sedentary** if you have a desk job so your logged exercise and extra steps below aren't double-counted.")
+
+    body_metrics = calculate_body_metrics(
+        sex=sex,
+        weight_kg=defaults["weight"],
+        height_cm=height_cm,
+        age=age,
+        activity_label=activity_label
+    )
+
+    p1, p2, p3 = st.columns(3)
+    p1.metric("BMR", f"{body_metrics['bmr']:,.0f} kcal")
+    p2.metric("Baseline TDEE", f"{body_metrics['tdee']:,.0f} kcal")
+    p3.metric("BMI", f"{body_metrics['bmi']:.1f}")
+
+    bmi_msg = f"**BMI:** {body_metrics['bmi_category']} ({body_metrics['bmi']:.1f})"
+    if body_metrics["bmi_status"] == "info":
+        st.info(bmi_msg)
+    elif body_metrics["bmi_status"] == "success":
+        st.success(bmi_msg)
+    elif body_metrics["bmi_status"] == "warning":
+        st.warning(bmi_msg)
+    else:
+        st.error(bmi_msg)
+
+    st.divider()
+
+    st.subheader("Today's Numbers")
+    entry_date = st.date_input("Entry Date", value=date.today())
+
+    w_col1, w_col2 = st.columns(2)
+    with w_col1:
+        current_weight = st.number_input("Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["weight"], step=0.1)
+    with w_col2:
+        goal_weight = st.number_input("Goal Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["goal"], step=0.1)
+
+    daily_calories = st.number_input("Calories Eaten Today (kcal)", min_value=0, max_value=15000, value=defaults["intake"], step=25)
+
+    a_col1, a_col2 = st.columns(2)
+    with a_col1:
+        daily_exercise = st.number_input("Exercise Burn Today (kcal)", min_value=0, max_value=10000, value=defaults["exercise"], step=25)
+    with a_col2:
+        daily_steps = st.number_input("Extra Steps Today", min_value=0, max_value=100000, value=defaults["steps"], step=250)
+
+    daily_res = calculate_daily_metrics(
+        sex=sex,
+        weight_kg=current_weight,
+        goal_kg=goal_weight,
+        height_cm=height_cm,
+        age=age,
+        activity_label=activity_label,
+        daily_calories=daily_calories,
+        daily_exercise=daily_exercise,
+        daily_steps=daily_steps
+    )
+
+    # --- TODAY'S SNAPSHOT ---
+    st.divider()
+    st.subheader("Today's Breakdown")
+
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Daily Intake", f"{daily_calories:,.0f} kcal")
+    d2.metric("Total Daily Burn", f"{daily_res['total_daily_burn']:,.0f} kcal")
+    d3.metric("Net Daily Deficit", f"{daily_res['daily_deficit']:+,.0f} kcal")
+
+    # --- CURRENT WEEK INSIGHTS (MONDAY TO ENTRY DATE) ---
+    st.divider()
+    wk = get_current_week_insights(
+        df_log=df_log,
+        target_date=entry_date,
+        current_entry={
+            "weight_kg": current_weight,
+            "goal_kg": goal_weight,
+            "daily_calories": daily_calories,
+            "daily_exercise": daily_exercise,
+            "daily_steps": daily_steps,
+            "daily_deficit": daily_res["daily_deficit"]
+        }
+    )
+
+    proj_change = wk["projected_weekly_change"]
+    if wk["projected_weekly_deficit"] > 0:
+        st.success(f"**Weekly Pace:** -{proj_change:.2f} kg/week  |  **Projected Weekly Deficit:** {wk['projected_weekly_deficit']:,.0f} kcal")
+    elif wk["projected_weekly_deficit"] < 0:
+        st.warning(f"**Weekly Pace:** +{abs(proj_change):.2f} kg/week  |  **Projected Weekly Surplus:** {abs(wk['projected_weekly_deficit']):,.0f} kcal")
+    else:
+        st.info("**Weekly Pace:** 0.00 kg/week (Maintenance)")
+
+    diff = wk["diff"]
+    if abs(diff) < 0.05:
+        st.balloons()
+        st.success("🎉 Your weekly average weight is right at your goal!")
+    elif diff > 0:
+        if wk["weeks_to_goal"] is None:
+            st.error(f"You have **{diff:.1f} kg** to lose, but your current weekly average will not produce weight loss.")
+        else:
+            st.info(f"🎯 **{diff:.1f} kg** to lose → At this week's pace, estimated **{wk['weeks_to_goal']:.1f} weeks** (~{wk['months_to_goal']:.1f} months) to goal.")
+    else:
+        to_gain = abs(diff)
+        if wk["weeks_to_goal"] is None:
+            st.error(f"You have **{to_gain:.1f} kg** to gain, but your current weekly average will not produce weight gain.")
+        else:
+            st.info(f"🎯 **{to_gain:.1f} kg** to gain → At this week's pace, estimated **{wk['weeks_to_goal']:.1f} weeks** (~{wk['months_to_goal']:.1f} months) to goal.")
+
+    with st.expander("Current Week Insights", expanded=False):
+        st.caption(f"Live averages from Monday through **{entry_date.strftime('%A, %b %d')}** ({wk['days_logged']} day{'s' if wk['days_logged'] != 1 else ''} included).")
+
+        w1, w2, w3 = st.columns(3)
+        w1.metric("Avg. Weight", f"{wk['avg_weight']:.2f} kg")
+        w2.metric("Avg. Daily Calories", f"{wk['avg_calories']:,.0f} kcal")
+        w3.metric("Avg. Daily Deficit", f"{wk['avg_deficit']:+,.0f} kcal")
+
+        w4, w5, w6 = st.columns(3)
+        w4.metric("Week Exercise Total", f"{wk['total_exercise']:,.0f} kcal")
+        w5.metric("Week Extra Steps", f"{wk['total_steps']:,.0f}")
+        w6.metric("Days Tracked", f"{wk['days_logged']} / 7")
+
+    # --- SAVE BUTTON ---
+    st.divider()
+    if st.button(f"☁️ Save {entry_date.strftime('%b %d')} to Google Sheets", type="primary", use_container_width=True):
+        with st.spinner("Saving to Google Sheets..."):
+            upsert_daily_entry(
+                entry_date=entry_date,
+                weight_kg=current_weight,
+                goal_kg=goal_weight,
+                daily_calories=daily_calories,
+                daily_exercise=daily_exercise,
+                daily_steps=daily_steps,
+                results=daily_res
+            )
+        st.toast(f"Saved entry for {entry_date}!", icon="✅")
+        st.rerun()
+
+# ==========================================
+# TAB 2: DAILY & WEEKLY PLOTS
+# ==========================================
+with tab_progress:
+    st.subheader("📈 Daily & Weekly Progress")
+
+    if df_log.empty:
+        st.info("Your Google Sheet is empty. Save your first day in the **Daily Log & Week Insights** tab to see charts.")
+    else:
+        summary = get_progress_summary(df_log)
+
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Latest Weight", f"{summary['latest_weight']:.1f} kg", f"{summary['total_change']:+.1f} kg total", delta_color="inverse")
+        k2.metric("Remaining to Goal", f"{summary['remaining']:.1f} kg")
+        k3.metric("Total Days Logged", f"{summary['days_logged']}")
+
+        view_mode = st.radio(
+            "Chart View",
+            ["📅 Daily Plots", "🗓️ Weekly Averages & Totals (Mon–Sun)"],
+            horizontal=True
         )
-    st.caption("Keep Baseline Activity on **Sedentary** so your logged exercise and extra steps below aren't double-counted.")
 
-multipliers = {
-    "Sedentary (1.2x - Best)": 1.2,
-    "Lightly Active (1.375x)": 1.375,
-    "Moderately Active (1.55x)": 1.55,
-    "Very Active (1.725x)": 1.725,
-    "Extra Active (1.9x)": 1.9
-}
-activity_mult = multipliers[activity_label]
+        if view_mode == "📅 Daily Plots":
+            daily_df = df_log.set_index("Date")
 
-# --- 2. CURRENT WEEK NUMBERS ---
-st.subheader("2. Current Week Numbers")
+            st.markdown("#### Daily Weight vs. Goal (kg)")
+            st.line_chart(daily_df[["Weight (kg)", "Goal (kg)"]])
 
-w_col1, w_col2 = st.columns(2)
-with w_col1:
-    current_weight = st.number_input("Current Weight (kg)", min_value=30.0, max_value=300.0, value=80.0, step=0.1)
-with w_col2:
-    goal_weight = st.number_input("Goal Weight (kg)", min_value=30.0, max_value=300.0, value=72.0, step=0.1)
+            st.markdown("#### Daily Net Calorie Deficit (kcal)")
+            st.caption("Positive bars = caloric deficit; Negative bars = caloric surplus.")
+            st.bar_chart(daily_df[["Daily Deficit (kcal)"]])
 
-daily_calories = st.number_input("Avg. Daily Calories Eaten (kcal/day)", min_value=500, max_value=10000, value=2000, step=25)
+            st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
+            st.bar_chart(daily_df[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
 
-a_col1, a_col2 = st.columns(2)
-with a_col1:
-    weekly_exercise = st.number_input("Weekly Exercise Burn (kcal)", min_value=0, max_value=20000, value=1200, step=50)
-with a_col2:
-    weekly_steps = st.number_input("Extra Steps This Week", min_value=0, max_value=200000, value=5000, step=500)
+        else:
+            weekly_df = get_weekly_aggregated_df(df_log)
 
-# --- CALCULATIONS ---
-if sex == "Male":
-    bmr = (10 * current_weight) + (6.25 * height_cm) - (5 * age) + 5
-else:
-    bmr = (10 * current_weight) + (6.25 * height_cm) - (5 * age) - 161
+            st.markdown("#### Weekly Average Weight vs. Goal (kg)")
+            st.line_chart(weekly_df[["Avg Weight (kg)", "Goal (kg)"]])
 
-tdee = bmr * activity_mult
-steps_burn = weekly_steps * (current_weight * 0.00057)
+            st.markdown("#### Total Weekly Net Calorie Deficit (kcal)")
+            st.bar_chart(weekly_df[["Total Weekly Deficit (kcal)"]])
 
-weekly_intake = daily_calories * 7
-total_weekly_burn = (tdee * 7) + weekly_exercise + steps_burn
-net_deficit = total_weekly_burn - weekly_intake  # Positive = deficit, Negative = surplus
-weekly_weight_change = net_deficit / KCAL_PER_KG  # Positive = weight lost
+            st.markdown("#### Avg. Daily Calorie Intake (kcal)")
+            st.bar_chart(weekly_df[["Avg Daily Intake (kcal)"]])
 
-# --- 3. RESULTS & PROJECTION ---
-st.divider()
-st.subheader("3. Weekly Estimate & Projection")
+            st.markdown("#### Weekly Summary Table")
+            display_wk = weekly_df.reset_index()
+            display_wk["Week Starting"] = display_wk["Week Starting"].dt.strftime("%Y-%m-%d")
+            st.dataframe(display_wk.round(2), use_container_width=True, hide_index=True)
 
-m1, m2, m3 = st.columns(3)
-m1.metric("BMR", f"{bmr:,.0f} kcal")
-m2.metric("Baseline TDEE", f"{tdee:,.0f} kcal")
-m3.metric("Extra Steps Burn", f"{steps_burn:,.0f} kcal")
+        # --- EDITABLE DAILY LOG ---
+        st.divider()
+        st.markdown("#### Daily Google Sheet History (Editable)")
+        st.caption("Edit any day's numbers or delete rows directly, then tap **Sync Changes to Sheet**.")
+        display_df = df_log.copy()
+        display_df["Date"] = display_df["Date"].dt.strftime("%Y-%m-%d")
 
-b1, b2 = st.columns(2)
-b1.metric("Weekly Intake", f"{weekly_intake:,.0f} kcal")
-b2.metric("Total Weekly Burn", f"{total_weekly_burn:,.0f} kcal")
+        edited_df = st.data_editor(
+            display_df,
+            num_rows="dynamic",
+            use_container_width=True,
+            key="gsheet_editor"
+        )
 
-# Highlight weekly weight change & timeline
-diff = current_weight - goal_weight  # Positive = want to lose, Negative = want to gain
-
-if net_deficit > 0:
-    st.success(f"**Estimated Weekly Loss:** -{weekly_weight_change:.2f} kg  |  **Deficit:** {net_deficit:,.0f} kcal/week")
-elif net_deficit < 0:
-    st.warning(f"**Estimated Weekly Gain:** +{abs(weekly_weight_change):.2f} kg  |  **Surplus:** {abs(net_deficit):,.0f} kcal/week")
-else:
-    st.info("**Maintenance:** 0.00 kg change (0 kcal net balance)")
-
-if abs(diff) < 0.05:
-    st.balloons()
-    st.success("🎉 You are at your goal weight!")
-elif diff > 0:
-    if weekly_weight_change <= 0.001:
-        st.error(f"You have **{diff:.1f} kg** to lose, but your current intake and burn will not produce weight loss.")
-    else:
-        weeks = diff / weekly_weight_change
-        months = weeks / 4.345
-        st.info(f"🎯 **{diff:.1f} kg** to lose → Estimated **{weeks:.1f} weeks** (~{months:.1f} months) at this week's pace.")
-else:
-    to_gain = abs(diff)
-    if weekly_weight_change >= -0.001:
-        st.error(f"You have **{to_gain:.1f} kg** to gain, but your current intake and burn will not produce weight gain.")
-    else:
-        weeks = to_gain / abs(weekly_weight_change)
-        months = weeks / 4.345
-        st.info(f"🎯 **{to_gain:.1f} kg** to gain → Estimated **{weeks:.1f} weeks** (~{months:.1f} months) at this week's pace.")
+        if st.button("🔄 Sync Changes to Sheet"):
+            with st.spinner("Updating Google Sheet..."):
+                save_log(edited_df)
+            st.success("Google Sheet updated!")
+            st.rerun()
