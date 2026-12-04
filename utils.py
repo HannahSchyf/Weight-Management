@@ -10,6 +10,7 @@ COLUMNS = [
     "Date",
     "Weight (kg)",
     "Goal (kg)",
+    "Goal Date",
     "BMR",
     "TDEE",
     "Calories Eaten (kcal)",
@@ -44,11 +45,12 @@ def load_log() -> pd.DataFrame:
         if col not in df.columns:
             df[col] = None
 
-    numeric_cols = [c for c in COLUMNS if c != "Date"]
+    numeric_cols = [c for c in COLUMNS if c not in ("Date", "Goal Date")]
     for col in numeric_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df["Date"] = pd.to_datetime(df["Date"])
+    df["Goal Date"] = pd.to_datetime(df["Goal Date"])
     return df[COLUMNS].sort_values("Date").reset_index(drop=True)
 
 
@@ -57,6 +59,7 @@ def save_log(df: pd.DataFrame):
     conn = get_connection()
     export_df = df.copy()
     export_df["Date"] = pd.to_datetime(export_df["Date"]).dt.strftime("%Y-%m-%d")
+    export_df["Goal Date"] = pd.to_datetime(export_df["Goal Date"]).dt.strftime("%Y-%m-%d")
     conn.update(data=export_df[COLUMNS])
 
 
@@ -64,6 +67,7 @@ def upsert_daily_entry(
     entry_date: date,
     weight_kg: float,
     goal_kg: float,
+    goal_date: date,
     daily_calories: int,
     daily_exercise: int,
     daily_steps: int,
@@ -77,6 +81,7 @@ def upsert_daily_entry(
         "Date": pd.to_datetime(date_str),
         "Weight (kg)": round(weight_kg, 2),
         "Goal (kg)": round(goal_kg, 2),
+        "Goal Date": str(goal_date),
         "BMR": round(results["bmr"]),
         "TDEE": round(results["tdee"]),
         "Calories Eaten (kcal)": daily_calories,
@@ -97,23 +102,28 @@ def upsert_daily_entry(
 def get_latest_defaults(df_log: pd.DataFrame) -> dict:
     """Extracts the most recent row values to pre-fill UI inputs."""
     defaults = {
-        "weight": 80.0,
-        "goal": 72.0,
-        "intake": 2000,
+        "weight": 70.0,
+        "goal": 60.0,
+        "goal_date": date.today() + timedelta(weeks=12),
+        "intake": 1500,
         "exercise": 250,
-        "steps": 1500
+        "steps": 5000
     }
     if df_log.empty:
         return defaults
 
     latest = df_log.iloc[-1]
+    parsed_goal_date = pd.to_datetime(latest.get("Goal Date"), errors="coerce")
+
     return {
         "weight": float(latest["Weight (kg)"]) if pd.notna(latest["Weight (kg)"]) else defaults["weight"],
         "goal": float(latest["Goal (kg)"]) if pd.notna(latest["Goal (kg)"]) else defaults["goal"],
+        "goal_date": parsed_goal_date.date() if pd.notna(parsed_goal_date) else defaults["goal_date"],
         "intake": int(latest["Calories Eaten (kcal)"]) if pd.notna(latest["Calories Eaten (kcal)"]) else defaults["intake"],
         "exercise": int(latest["Exercise Burn (kcal)"]) if pd.notna(latest["Exercise Burn (kcal)"]) else defaults["exercise"],
         "steps": int(latest["Extra Steps"]) if pd.notna(latest["Extra Steps"]) else defaults["steps"]
     }
+
 
 def calculate_body_metrics(
     sex: str,
@@ -153,6 +163,7 @@ def calculate_body_metrics(
         "bmi_status": bmi_status
     }
 
+
 def calculate_daily_metrics(
     sex: str,
     weight_kg: float,
@@ -191,17 +202,17 @@ def calculate_daily_metrics(
 def get_current_week_insights(
     df_log: pd.DataFrame,
     target_date: date,
-    current_entry: dict
+    current_entry: dict,
+    goal_date: date | None = None
 ) -> dict:
     """
     Computes week-to-date insights from the Monday of target_date's week up through target_date,
-    combining saved entries with the live unsaved values for target_date.
+    combining saved entries with the live unsaved values for target_date, plus goal-date alignment.
     """
     monday = target_date - timedelta(days=target_date.weekday())
     monday_ts = pd.to_datetime(monday)
     target_ts = pd.to_datetime(target_date)
 
-    # Filter saved entries in [Monday, target_date) excluding target_date itself (replaced by live input)
     if not df_log.empty:
         week_df = df_log[
             (df_log["Date"] >= monday_ts) &
@@ -223,26 +234,88 @@ def get_current_week_insights(
     combined = pd.concat([week_df, live_row], ignore_index=True).sort_values("Date")
 
     days_logged = len(combined)
-    avg_weight = combined["Weight (kg)"].mean()
-    avg_calories = combined["Calories Eaten (kcal)"].mean()
-    avg_deficit = combined["Daily Deficit (kcal)"].mean()
-    total_exercise = combined["Exercise Burn (kcal)"].sum()
-    total_steps = combined["Extra Steps"].sum()
+    avg_weight = float(combined["Weight (kg)"].mean())
+    avg_calories = float(combined["Calories Eaten (kcal)"].mean())
+    avg_deficit = float(combined["Daily Deficit (kcal)"].mean())
+    avg_deficit = float(combined["Daily Deficit (kcal)"].mean())
+    week_deficit_so_far = float(combined["Daily Deficit (kcal)"].sum())
+    total_exercise = float(combined["Exercise Burn (kcal)"].sum())
+    total_steps = float(combined["Extra Steps"].sum())
 
     # Projected 7-day weekly change if the Monday-to-date daily average continues
-    projected_weekly_deficit = avg_deficit * 7
+    projected_weekly_deficit = avg_deficit * 7.0
     projected_weekly_change = projected_weekly_deficit / KCAL_PER_KG  # Positive = loss
 
-    # Goal timeline based on current week's average daily pace
-    diff = avg_weight - current_entry["goal_kg"]
+    # Remaining weight calculated from today's entered weight (not weekly average)
+    today_weight = float(current_entry["weight_kg"])
+    goal_weight = float(current_entry["goal_kg"])
+    diff = today_weight - goal_weight  # Positive = kg to lose, negative = kg to gain
+
     weeks_to_goal = None
     months_to_goal = None
+    projected_finish_date = None
     if diff > 0 and projected_weekly_change > 0.001:
         weeks_to_goal = diff / projected_weekly_change
         months_to_goal = weeks_to_goal / 4.345
+        projected_finish_date = target_date + timedelta(days=round(weeks_to_goal * 7))
     elif diff < 0 and projected_weekly_change < -0.001:
         weeks_to_goal = abs(diff) / abs(projected_weekly_change)
         months_to_goal = weeks_to_goal / 4.345
+        projected_finish_date = target_date + timedelta(days=round(weeks_to_goal * 7))
+    elif abs(diff) < 0.05:
+        weeks_to_goal = 0.0
+        months_to_goal = 0.0
+        projected_finish_date = target_date
+
+    # --- GOAL DATE ALIGNMENT CALCULATIONS ---
+    goal_timeline = None
+    if goal_date is not None:
+        days_remaining = (goal_date - target_date).days
+        if days_remaining > 0:
+            weeks_remaining = days_remaining / 7.0
+            total_kcal_needed = diff * KCAL_PER_KG
+            req_daily_deficit = total_kcal_needed / days_remaining
+            req_weekly_deficit = req_daily_deficit * 7.0
+            req_weekly_kg = diff / weeks_remaining
+
+            weekly_deficit_gap = projected_weekly_deficit - req_weekly_deficit
+            daily_deficit_gap = avg_deficit - req_daily_deficit
+            on_time = (
+                projected_finish_date is not None
+                and projected_finish_date <= goal_date
+            )
+
+            # Remaining calories needed for the rest of the current Mon–Sun week
+            days_left_in_week = 6 - target_date.weekday()  # 0 on Sunday, 6 on Monday
+            rem_week_deficit_needed = req_weekly_deficit - week_deficit_so_far
+            rem_week_daily_needed = (
+                rem_week_deficit_needed / days_left_in_week
+                if days_left_in_week > 0
+                else 0.0
+            )
+
+            goal_timeline = {
+                "goal_date": goal_date,
+                "days_remaining": days_remaining,
+                "weeks_remaining": weeks_remaining,
+                "req_daily_deficit": req_daily_deficit,
+                "req_weekly_deficit": req_weekly_deficit,
+                "req_weekly_kg": req_weekly_kg,
+                "weekly_deficit_gap": weekly_deficit_gap,
+                "daily_deficit_gap": daily_deficit_gap,
+                "week_deficit_so_far": week_deficit_so_far,
+                "days_left_in_week": days_left_in_week,
+                "rem_week_deficit_needed": rem_week_deficit_needed,
+                "rem_week_daily_needed": rem_week_daily_needed,
+                "projected_finish_date": projected_finish_date,
+                "on_time": on_time,
+            }
+        else:
+            goal_timeline = {
+                "goal_date": goal_date,
+                "days_remaining": days_remaining,
+                "expired": True,
+            }
 
     return {
         "monday": monday,
@@ -251,13 +324,16 @@ def get_current_week_insights(
         "avg_weight": avg_weight,
         "avg_calories": avg_calories,
         "avg_deficit": avg_deficit,
+        "week_deficit_so_far": week_deficit_so_far,
         "total_exercise": total_exercise,
         "total_steps": total_steps,
         "projected_weekly_deficit": projected_weekly_deficit,
         "projected_weekly_change": projected_weekly_change,
         "diff": diff,
         "weeks_to_goal": weeks_to_goal,
-        "months_to_goal": months_to_goal
+        "months_to_goal": months_to_goal,
+        "projected_finish_date": projected_finish_date,
+        "goal_timeline": goal_timeline,
     }
 
 
@@ -284,16 +360,37 @@ def get_weekly_aggregated_df(df_log: pd.DataFrame) -> pd.DataFrame:
     weekly["Estimated Weekly Loss (kg)"] = weekly["Total Weekly Deficit (kcal)"] / KCAL_PER_KG
     return weekly
 
+
 def get_progress_summary(df_log: pd.DataFrame) -> dict:
-    """Computes top-level KPI metrics from the historical log."""
-    start_w = df_log.iloc[0]["Weight (kg)"]
-    latest_w = df_log.iloc[-1]["Weight (kg)"]
+    """Calculates overall progress and cumulative theoretical weight from first entry."""
+    df_sorted = df_log.sort_values("Date").reset_index(drop=True)
+
+    first_weight = float(df_sorted["Weight (kg)"].iloc[0])
+    latest_weight = float(df_sorted["Weight (kg)"].iloc[-1])
+    latest_goal = float(df_sorted["Goal (kg)"].iloc[-1])
+
+    total_change = latest_weight - first_weight
+    remaining = latest_weight - latest_goal
+    days_logged = len(df_sorted)
+
+    # Sum all logged daily deficits (kcal) -> convert to kg -> subtract from starting weight
+    total_deficit_kcal = float(df_sorted["Daily Deficit (kcal)"].sum())
+    expected_loss_kg = total_deficit_kcal / KCAL_PER_KG
+    expected_weight = first_weight - expected_loss_kg
+    scale_variance = latest_weight - expected_weight  # Negative = ahead of math; Positive = water retention/variance
+
     return {
-        "latest_weight": latest_w,
-        "total_change": latest_w - start_w,
-        "remaining": abs(latest_w - df_log.iloc[-1]["Goal (kg)"]),
-        "days_logged": len(df_log)
+        "first_weight": first_weight,
+        "latest_weight": latest_weight,
+        "latest_goal": latest_goal,
+        "total_change": total_change,
+        "remaining": remaining,
+        "days_logged": days_logged,
+        "expected_loss_kg": expected_loss_kg,
+        "expected_weight": expected_weight,
+        "scale_variance": scale_variance
     }
+
 
 def build_weight_vs_goal_chart(
     df: pd.DataFrame,
@@ -301,12 +398,19 @@ def build_weight_vs_goal_chart(
     weight_col: str,
     goal_col: str
 ) -> alt.Chart:
-    """Builds a scatter plot of logged weight with a dashed goal reference line."""
+    """Builds a scatter plot of logged weight with dashed old goals and a solid latest goal line."""
     y_min = float(df[goal_col].min()) - 2.0
     y_max = float(max(df[weight_col].max(), df[goal_col].max())) + 2.0
 
+    df_sorted = df.sort_values(x_col)
+    latest_goal = float(df_sorted[goal_col].dropna().iloc[-1])
+    old_goals = [
+        float(g) for g in df_sorted[goal_col].dropna().unique()
+        if round(float(g), 2) != round(latest_goal, 2)
+    ]
+
     points = (
-        alt.Chart(df)
+        alt.Chart(df_sorted)
         .mark_circle(size=90, color="#2E86DE")
         .encode(
             x=alt.X(f"{x_col}:T", title=x_col),
@@ -323,13 +427,29 @@ def build_weight_vs_goal_chart(
         )
     )
 
-    target_line = (
-        alt.Chart(df)
-        .mark_rule(color="#2ECC71", strokeDash=[6, 4], size=2)
-        .encode(y=alt.Y(f"{goal_col}:Q"))
+    current_goal_line = (
+        alt.Chart(pd.DataFrame({goal_col: [latest_goal]}))
+        .mark_rule(color="#2ECC71", size=2)
+        .encode(
+            y=alt.Y(f"{goal_col}:Q"),
+            tooltip=[alt.Tooltip(f"{goal_col}:Q", format=".2f", title="Current Goal (kg)")]
+        )
     )
 
-    return (points + target_line).interactive()
+    layers = [points, current_goal_line]
+
+    if old_goals:
+        old_goals_line = (
+            alt.Chart(pd.DataFrame({goal_col: old_goals}))
+            .mark_rule(color="#2ECC71", strokeDash=[6, 4], opacity=0.55, size=1.5)
+            .encode(
+                y=alt.Y(f"{goal_col}:Q"),
+                tooltip=[alt.Tooltip(f"{goal_col}:Q", format=".2f", title="Previous Goal (kg)")]
+            )
+        )
+        layers.append(old_goals_line)
+
+    return alt.layer(*layers).interactive()
 
 
 def build_deficit_scatter_chart(
@@ -374,33 +494,3 @@ def build_deficit_scatter_chart(
     )
 
     return (points + zero_line).interactive()
-
-def get_progress_summary(df_log: pd.DataFrame) -> dict:
-    """Calculates overall progress and cumulative theoretical weight from first entry."""
-    df_sorted = df_log.sort_values("Date").reset_index(drop=True)
-
-    first_weight = float(df_sorted["Weight (kg)"].iloc[0])
-    latest_weight = float(df_sorted["Weight (kg)"].iloc[-1])
-    latest_goal = float(df_sorted["Goal (kg)"].iloc[-1])
-
-    total_change = latest_weight - first_weight
-    remaining = latest_weight - latest_goal
-    days_logged = len(df_sorted)
-
-    # Sum all logged daily deficits (kcal) -> convert to kg -> subtract from starting weight
-    total_deficit_kcal = float(df_sorted["Daily Deficit (kcal)"].sum())
-    expected_loss_kg = total_deficit_kcal / KCAL_PER_KG
-    expected_weight = first_weight - expected_loss_kg
-    scale_variance = latest_weight - expected_weight  # Negative = ahead of math; Positive = water retention/variance
-
-    return {
-        "first_weight": first_weight,
-        "latest_weight": latest_weight,
-        "latest_goal": latest_goal,
-        "total_change": total_change,
-        "remaining": remaining,
-        "days_logged": days_logged,
-        "expected_loss_kg": expected_loss_kg,
-        "expected_weight": expected_weight,
-        "scale_variance": scale_variance
-    }

@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 import streamlit as st
 from utils import (
     MULTIPLIERS,
@@ -9,10 +9,10 @@ from utils import (
     get_progress_summary,
     get_weekly_aggregated_df,
     load_log,
+    save_log,
     upsert_daily_entry,
     build_weight_vs_goal_chart,
     build_deficit_scatter_chart,
-    get_progress_summary
 )
 
 st.set_page_config(
@@ -25,12 +25,9 @@ st.title("⚖️ Daily Weight & Goal Tracker")
 
 df_log = load_log()
 defaults = get_latest_defaults(df_log)
+summary = get_progress_summary(df_log) if not df_log.empty else None
 
 tab_log, tab_progress = st.tabs(["Log & Insights", "Trends & Charts"])
-
-df_log = load_log()
-defaults = get_latest_defaults(df_log)
-summary = get_progress_summary(df_log) if not df_log.empty else None
 
 # ==========================================
 # TAB 1: DAILY ENTRY & CURRENT WEEK INSIGHTS
@@ -49,9 +46,24 @@ with tab_log:
             )
         st.caption("Keep Baseline Activity on **Sedentary** if you have a desk job so your logged exercise and extra steps below aren't double-counted.")
 
+    d_col1, d_col2 = st.columns(2)
+    with d_col1:
+        entry_date = st.date_input("Entry Date", value=date.today())
+    with d_col2:
+        goal_date = st.date_input(
+            "Target Goal Date",
+            value=defaults["goal_date"]
+        )
+
+    w_col1, w_col2 = st.columns(2)
+    with w_col1:
+        current_weight = st.number_input("Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["weight"], step=0.1)
+    with w_col2:
+        goal_weight = st.number_input("Goal Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["goal"], step=0.1)
+
     body_metrics = calculate_body_metrics(
         sex=sex,
-        weight_kg=defaults["weight"],
+        weight_kg=current_weight,
         height_cm=height_cm,
         age=age,
         activity_label=activity_label
@@ -72,16 +84,7 @@ with tab_log:
     else:
         st.error(bmi_msg)
 
-    st.divider()
-
     st.subheader("Today's Numbers")
-    entry_date = st.date_input("Entry Date", value=date.today())
-
-    w_col1, w_col2 = st.columns(2)
-    with w_col1:
-        current_weight = st.number_input("Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["weight"], step=0.1)
-    with w_col2:
-        goal_weight = st.number_input("Goal Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["goal"], step=0.1)
 
     daily_calories = st.number_input("Calories Eaten Today (kcal)", min_value=0, max_value=15000, value=defaults["intake"], step=25)
 
@@ -104,8 +107,6 @@ with tab_log:
     )
 
     # --- TODAY'S SNAPSHOT ---
-    st.divider()
-    st.subheader("Today's Breakdown")
 
     d1, d2, d3 = st.columns(3)
     d1.metric("Daily Intake", f"{daily_calories:,.0f} kcal")
@@ -113,7 +114,6 @@ with tab_log:
     d3.metric("Net Daily Deficit", f"{daily_res['daily_deficit']:+,.0f} kcal")
 
     # --- CURRENT WEEK INSIGHTS (MONDAY TO ENTRY DATE) ---
-    st.divider()
     wk = get_current_week_insights(
         df_log=df_log,
         target_date=entry_date,
@@ -124,32 +124,77 @@ with tab_log:
             "daily_exercise": daily_exercise,
             "daily_steps": daily_steps,
             "daily_deficit": daily_res["daily_deficit"]
-        }
+        },
+        goal_date=goal_date
     )
 
-    proj_change = wk["projected_weekly_change"]
-    if wk["projected_weekly_deficit"] > 0:
-        st.success(f"**Weekly Pace:** -{proj_change:.2f} kg/week  |  **Projected Weekly Deficit:** {wk['projected_weekly_deficit']:,.0f} kcal")
-    elif wk["projected_weekly_deficit"] < 0:
-        st.warning(f"**Weekly Pace:** +{abs(proj_change):.2f} kg/week  |  **Projected Weekly Surplus:** {abs(wk['projected_weekly_deficit']):,.0f} kcal")
-    else:
-        st.info("**Weekly Pace:** 0.00 kg/week (Maintenance)")
-
+# --- GOAL DATE PACE & WEEKLY DEFICIT ALIGNMENT ---
+    gt = wk["goal_timeline"]
     diff = wk["diff"]
+
+    st.divider()
+    days_left_wk = gt["days_left_in_week"]
+    rem_wk_kcal = gt["rem_week_deficit_needed"]
+    rem_day_kcal = gt["rem_week_daily_needed"]
+
+    r1, r2, r3 = st.columns(3)
+    r1.metric(
+        "Deficit So Far This Week",
+        f"{gt['week_deficit_so_far']:,.0f} kcal",
+        delta=f"{wk['days_logged']} of 7 days logged",
+        delta_color="off",
+    )
+    r2.metric(
+        "Still to Burn This Week",
+        f"{max(0.0, rem_wk_kcal):,.0f} kcal",
+        delta="Weekly target hit!" if rem_wk_kcal <= 0 else f"{days_left_wk} day{'s' if days_left_wk != 1 else ''} left in week",
+        delta_color="normal" if rem_wk_kcal <= 0 else "off",
+    )
+    r3.metric(
+        "Remaining Daily Deficit Needed",
+        f"{max(0.0, rem_day_kcal):,.0f} kcal/day" if days_left_wk > 0 else "Last day of week",
+        delta=f"vs {gt['req_daily_deficit']:,.0f} kcal/day baseline" if days_left_wk > 0 else f"{rem_wk_kcal:+,.0f} kcal vs target",
+        delta_color="off" if days_left_wk > 0 else ("normal" if rem_wk_kcal <= 0 else "inverse"),
+    )
+
     if abs(diff) < 0.05:
         st.balloons()
-        st.success("🎉 Your weekly average weight is right at your goal!")
-    elif diff > 0:
-        if wk["weeks_to_goal"] is None:
-            st.error(f"You have **{diff:.1f} kg** to lose, but your current weekly average will not produce weight loss.")
-        else:
-            st.info(f"🎯 **{diff:.1f} kg** to lose → At this week's pace, estimated **{wk['weeks_to_goal']:.1f} weeks** (~{wk['months_to_goal']:.1f} months) to goal.")
-    else:
-        to_gain = abs(diff)
-        if wk["weeks_to_goal"] is None:
-            st.error(f"You have **{to_gain:.1f} kg** to gain, but your current weekly average will not produce weight gain.")
-        else:
-            st.info(f"🎯 **{to_gain:.1f} kg** to gain → At this week's pace, estimated **{wk['weeks_to_goal']:.1f} weeks** (~{wk['months_to_goal']:.1f} months) to goal.")
+        st.success("You're right at your goal weight!")
+    elif gt is not None and gt.get("expired"):
+        st.warning(f"Target goal date (**{goal_date.strftime('%b %d, %Y')}**) has passed, with **{abs(diff):.1f} kg** remaining.")
+    elif gt is not None:
+        gap_wk = gt["weekly_deficit_gap"]
+        gap_day = gt["daily_deficit_gap"]
+        on_track = gt["on_time"]
+
+        with st.container(border=True):
+            finish_str = gt["projected_finish_date"].strftime("%b %d, %Y") if gt["projected_finish_date"] else "Not losing"
+            if on_track:
+                st.markdown(f"#### On Track for {goal_date.strftime('%b %d, %Y')} · `{gt['days_remaining']} days left`")
+            else:
+                st.markdown(f"#### ⚠️ Behind Schedule · `{gt['days_remaining']} days left` (Est. {finish_str})")
+
+            with st.expander("See More", expanded=False):
+                c1, c2, c3 = st.columns(3)
+                c1.metric(
+                    "Current Weekly Deficit",
+                    f"{wk['projected_weekly_deficit']:,.0f} kcal",
+                    delta=f"Required: {gt['req_weekly_deficit']:,.0f} kcal/wk",
+                    delta_color="off",
+                )
+                c2.metric(
+                    "Weekly Shortfall" if gap_wk < 0 else "Weekly Buffer",
+                    f"{abs(gap_wk):,.0f} kcal/wk",
+                    delta=f"{gap_wk:+,.0f} kcal/wk",
+                    delta_color="normal",  # Negative = red, Positive = green
+                )
+                c3.metric(
+                    "Daily Adjustment Needed" if gap_day < 0 else "Daily Buffer",
+                    f"{abs(gap_day):,.0f} kcal/day",
+                    delta=f"{gap_day:+,.0f} kcal/day",
+                    delta_color="normal",  # Negative = red, Positive = green
+                )
+
 
     with st.expander("Current Week Insights", expanded=False):
         st.caption(f"Live averages from Monday through **{entry_date.strftime('%A, %b %d')}** ({wk['days_logged']} day{'s' if wk['days_logged'] != 1 else ''} included).")
@@ -164,33 +209,31 @@ with tab_log:
         w5.metric("Week Extra Steps", f"{wk['total_steps']:,.0f}")
         w6.metric("Days Tracked", f"{wk['days_logged']} / 7")
 
-        # --- THEORETICAL VS. ACTUAL WEIGHT BANNER ---
-        st.divider()
+    # --- THEORETICAL VS. ACTUAL WEIGHT METRICS ---
+    if summary is not None:
         exp_w = summary["expected_weight"]
         act_w = summary["latest_weight"]
         var_w = summary["scale_variance"]
 
-        banner_text = (
-            f"**Cumulative Deficit Check (from {summary['first_weight']:.1f} kg start):** "
-            f"Expected Weight: **{exp_w:.2f} kg** ({summary['expected_loss_kg']:+.2f} kg net deficit)  |  "
-            f"Actual Scale Weight: **{act_w:.2f} kg** ({var_w:+.2f} kg difference)"
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Expected Weight", f"{exp_w:.2f} kg", border=True)
+        m2.metric("Actual Weight", f"{act_w:.2f} kg", border=True)
+        m3.metric(
+            "Difference",
+            f"{var_w:+.2f} kg",
+            delta="On track" if abs(var_w) <= 0.5 else ("Lower than expected" if var_w < 0 else "Higher than expected"),
+            delta_color="normal" if abs(var_w) <= 0.5 else ("normal" if var_w < 0 else "inverse"),
+            border=True
         )
 
-        if abs(var_w) <= 0.5:
-            st.success(f"✅ {banner_text} — Tracking closely with your logged calorie math!")
-        elif var_w < -0.5:
-            st.info(f"📉 {banner_text} — Scale is **{abs(var_w):.2f} kg lower** than predicted by your deficits.")
-        else:
-            st.warning(f"💧 {banner_text} — Scale is **{var_w:.2f} kg higher** than predicted (often normal water retention, sodium, or unlogged snacks).")
-
     # --- SAVE BUTTON ---
-    st.divider()
-    if st.button(f"☁️ Save {entry_date.strftime('%b %d')} to Google Sheets", type="primary", use_container_width=True):
+    if st.button(f"☁️ Save {entry_date.strftime('%b %d')} to Google Sheets", type="primary", width="stretch"):
         with st.spinner("Saving to Google Sheets..."):
             upsert_daily_entry(
                 entry_date=entry_date,
                 weight_kg=current_weight,
                 goal_kg=goal_weight,
+                goal_date=goal_date,
                 daily_calories=daily_calories,
                 daily_exercise=daily_exercise,
                 daily_steps=daily_steps,
@@ -198,35 +241,15 @@ with tab_log:
             )
         st.toast(f"Saved entry for {entry_date}!", icon="✅")
         st.rerun()
-if summary is not None:
-        st.divider()
-        exp_w = summary["expected_weight"]
-        act_w = summary["latest_weight"]
-        var_w = summary["scale_variance"]
-
-        banner_text = (
-            f"**Cumulative Deficit Check (from {summary['first_weight']:.1f} kg start):** "
-            f"Expected Weight: **{exp_w:.2f} kg** ({summary['expected_loss_kg']:+.2f} kg net deficit)  |  "
-            f"Actual Scale Weight: **{act_w:.2f} kg** ({var_w:+.2f} kg difference)"
-        )
-
-        if abs(var_w) <= 0.5:
-            st.success(f"✅ {banner_text} — Tracking closely with your logged calorie math!")
-        elif var_w < -0.5:
-            st.info(f"📉 {banner_text} — Scale is **{abs(var_w):.2f} kg lower** than predicted by your deficits.")
-        else:
-            st.warning(f"💧 {banner_text} — Scale is **{var_w:.2f} kg higher** than predicted (often normal water retention, sodium, or unlogged snacks).")
 
 
 # ==========================================
 # TAB 2: DAILY & WEEKLY PLOTS
 # ==========================================
 with tab_progress:
-    if df_log.empty:
-        st.info("Your Google Sheet is empty. Save your first day in the **Daily Log & Week Insights** tab to see charts.")
+    if summary is None:
+        st.info("Your Google Sheet is empty. Save your first day in the **Log & Insights** tab to see charts.")
     else:
-        summary = get_progress_summary(df_log)
-
         k1, k2, k3 = st.columns(3)
         k1.metric("Latest Weight", f"{summary['latest_weight']:.1f} kg", f"{summary['total_change']:+.1f} kg total", delta_color="inverse")
         k2.metric("Remaining to Goal", f"{summary['remaining']:.1f} kg")
@@ -246,7 +269,7 @@ with tab_progress:
             st.caption("Blue dots = logged daily weight; dashed green line = goal weight.")
             st.altair_chart(
                 build_weight_vs_goal_chart(daily_df, "Date", "Weight (kg)", "Goal (kg)"),
-                use_container_width=True
+                width="stretch"
             )
 
             st.markdown("#### Estimated Daily Weight Loss / Gain (kg)")
@@ -259,7 +282,7 @@ with tab_progress:
                     y_title="Estimated Daily Loss (kg)",
                     val_format="+.3f"
                 ),
-                use_container_width=True
+                width="stretch"
             )
 
             st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
@@ -272,7 +295,7 @@ with tab_progress:
             st.caption("Blue dots = weekly average weight; dashed green line = goal weight.")
             st.altair_chart(
                 build_weight_vs_goal_chart(weekly_df, "Week Starting", "Avg Weight (kg)", "Goal (kg)"),
-                use_container_width=True
+                width="stretch"
             )
 
             st.markdown("#### Estimated Weekly Weight Loss / Gain (kg)")
@@ -285,7 +308,7 @@ with tab_progress:
                     y_title="Estimated Weekly Loss (kg)",
                     val_format="+.2f"
                 ),
-                use_container_width=True
+                width="stretch"
             )
 
             st.markdown("#### Avg. Daily Calorie Intake (kcal)")
@@ -294,7 +317,7 @@ with tab_progress:
             st.markdown("#### Weekly Summary Table")
             display_wk = weekly_df.copy()
             display_wk["Week Starting"] = display_wk["Week Starting"].dt.strftime("%Y-%m-%d")
-            st.dataframe(display_wk.round(2), use_container_width=True, hide_index=True)
+            st.dataframe(display_wk.round(2), width="stretch", hide_index=True)
 
         # --- EDITABLE DAILY LOG ---
         st.divider()
@@ -306,7 +329,7 @@ with tab_progress:
             edited_df = st.data_editor(
                 display_df,
                 num_rows="dynamic",
-                use_container_width=True,
+                width="stretch",
                 key="gsheet_editor"
             )
 
