@@ -354,8 +354,8 @@ with tab_progress:
                 height=480
             )
 
-            st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
-            st.bar_chart(daily_df.set_index("Date")[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
+            # st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
+            # st.bar_chart(daily_df.set_index("Date")[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
 
         else:
             weekly_df = get_weekly_aggregated_df(df_log).reset_index()
@@ -380,8 +380,8 @@ with tab_progress:
                 height=480
             )
 
-            st.markdown("#### Avg. Daily Calorie Intake (kcal)")
-            st.bar_chart(weekly_df.set_index("Week Starting")[["Avg Daily Intake (kcal)"]])
+            # st.markdown("#### Avg. Daily Calorie Intake (kcal)")
+            # st.bar_chart(weekly_df.set_index("Week Starting")[["Avg Daily Intake (kcal)"]])
 
             st.markdown("#### Weekly Summary Table")
             display_wk = weekly_df.copy()
