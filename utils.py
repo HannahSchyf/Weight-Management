@@ -360,6 +360,24 @@ def get_weekly_aggregated_df(df_log: pd.DataFrame) -> pd.DataFrame:
     weekly["Estimated Weekly Loss (kg)"] = weekly["Total Weekly Deficit (kcal)"] / KCAL_PER_KG
     return weekly
 
+def aggregate_monthly(df):
+    d = df.copy()
+    d["Date"] = pd.to_datetime(d["Date"])
+    d["Month"] = d["Date"].dt.to_period("M").dt.to_timestamp()
+
+    agg_rules = {}
+    for col in d.columns:
+        if col in ["Date", "Month", "Day", "Goal Date", "Target Goal Date"]:
+            continue
+        if any(k in col.lower() for k in ["weight", "goal", "expected"]):
+            agg_rules[col] = "mean"   # average weight for the month
+        elif pd.api.types.is_numeric_dtype(d[col]):
+            agg_rules[col] = "sum"    # total calories, exercise, deficit, steps
+
+    monthly = d.groupby("Month", as_index=False).agg(agg_rules)
+    monthly = monthly.rename(columns={"Month": "Date"})
+    return monthly
+
 
 def get_progress_summary(df_log: pd.DataFrame) -> dict:
     """Calculates overall progress and cumulative theoretical weight from first entry."""
@@ -449,7 +467,7 @@ def build_weight_vs_goal_chart(
         )
         layers.append(old_goals_line)
 
-    chart_width = max(340, len(df_sorted) * 28)
+    chart_width = max(300, len(df_sorted) * 18)
     return alt.layer(*layers).properties(width=chart_width, height=180)
 
 
@@ -494,5 +512,5 @@ def build_deficit_scatter_chart(
         .encode(y="y:Q")
     )
 
-    chart_width = max(340, len(plot_df) * 28)
+    chart_width = max(300, len(plot_df) * 18)
     return (points + zero_line).properties(width=chart_width, height=180)

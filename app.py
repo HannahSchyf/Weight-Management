@@ -15,6 +15,7 @@ from utils import (
     upsert_daily_entry,
     build_weight_vs_goal_chart,
     build_deficit_scatter_chart,
+    aggregate_monthly
 )
 
 st.set_page_config(
@@ -23,7 +24,7 @@ st.set_page_config(
     layout="centered"
 )
 
-def show_scrollable_chart(chart, height=480):
+def show_scrollable_chart(chart, height=200):
     html = f"""
     <style>
       body {{
@@ -330,7 +331,13 @@ with tab_progress:
             horizontal=True
         )
 
-        if view_mode == "Daily Plots":
+        view_mode = st.radio(
+            "Chart View",
+            ["Daily", "Weekly", "Monthly"],
+            horizontal=True
+        )
+
+        if view_mode == "Daily":
             daily_df = df_log.copy()
             daily_df["Estimated Daily Loss (kg)"] = daily_df["Daily Deficit (kcal)"] / 7716.0
 
@@ -338,7 +345,7 @@ with tab_progress:
             st.caption("Blue dots = logged daily weight; solid green = current goal; dashed = previous goals.")
             show_scrollable_chart(
                 build_weight_vs_goal_chart(daily_df, "Date", "Weight (kg)", "Goal (kg)"),
-                height=480
+                height=260
             )
 
             st.markdown("#### Estimated Daily Weight Loss / Gain (kg)")
@@ -351,20 +358,17 @@ with tab_progress:
                     y_title="Estimated Daily Loss (kg)",
                     val_format="+.3f"
                 ),
-                height=480
+                height=260
             )
 
-            # st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
-            # st.bar_chart(daily_df.set_index("Date")[["Calories Eaten (kcal)", "Exercise Burn (kcal)"]])
-
-        else:
+        elif view_mode == "Weekly":
             weekly_df = get_weekly_aggregated_df(df_log).reset_index()
 
             st.markdown("#### Weekly Average Weight vs. Goal (kg)")
             st.caption("Blue dots = weekly average weight; solid green = current goal; dashed = previous goals.")
             show_scrollable_chart(
                 build_weight_vs_goal_chart(weekly_df, "Week Starting", "Avg Weight (kg)", "Goal (kg)"),
-                height=480
+                height=260
             )
 
             st.markdown("#### Estimated Weekly Weight Loss / Gain (kg)")
@@ -377,16 +381,42 @@ with tab_progress:
                     y_title="Estimated Weekly Loss (kg)",
                     val_format="+.2f"
                 ),
-                height=480
+                height=260
             )
-
-            # st.markdown("#### Avg. Daily Calorie Intake (kcal)")
-            # st.bar_chart(weekly_df.set_index("Week Starting")[["Avg Daily Intake (kcal)"]])
 
             st.markdown("#### Weekly Summary Table")
             display_wk = weekly_df.copy()
             display_wk["Week Starting"] = display_wk["Week Starting"].dt.strftime("%Y-%m-%d")
             st.dataframe(display_wk.round(2), width="stretch", hide_index=True)
+
+        else:
+            monthly_df = aggregate_monthly(df_log)
+            monthly_df["Estimated Monthly Loss (kg)"] = monthly_df["Daily Deficit (kcal)"] / 7716.0
+
+            st.markdown("#### Monthly Average Weight vs. Goal (kg)")
+            st.caption("Blue dots = monthly average weight; solid green = current goal; dashed = previous goals.")
+            show_scrollable_chart(
+                build_weight_vs_goal_chart(monthly_df, "Date", "Weight (kg)", "Goal (kg)"),
+                height=260
+            )
+
+            st.markdown("#### Estimated Monthly Weight Loss / Gain (kg)")
+            st.caption("Above 0 = estimated weight loss (kg); below 0 = estimated weight gain (kg).")
+            show_scrollable_chart(
+                build_deficit_scatter_chart(
+                    monthly_df,
+                    x_col="Date",
+                    value_col="Estimated Monthly Loss (kg)",
+                    y_title="Estimated Monthly Loss (kg)",
+                    val_format="+.2f"
+                ),
+                height=260
+            )
+
+            st.markdown("#### Monthly Summary Table")
+            display_mo = monthly_df.copy()
+            display_mo["Date"] = display_mo["Date"].dt.strftime("%Y-%m")
+            st.dataframe(display_mo.round(2), width="stretch", hide_index=True)
 
         # --- EDITABLE DAILY LOG ---
         st.divider()
