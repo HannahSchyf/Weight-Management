@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import streamlit as st
+import pandas as pd
 import streamlit.components.v1 as components
 from utils import (
     MULTIPLIERS,
@@ -392,17 +393,39 @@ with tab_progress:
         with st.expander("Daily Google Sheet History", expanded=False):
             st.caption("Edit any day's numbers or delete rows directly, then tap **Sync Changes to Sheet**.")
             display_df = df_log.copy()
+            display_df.insert(1, "Day", display_df["Date"].dt.strftime("%a"))
             display_df["Date"] = display_df["Date"].dt.strftime("%Y-%m-%d")
 
+            # Strip timestamps from the Goal Date column (adjust the name if your sheet uses a different header)
+            for col in ["Goal Date", "Target Goal Date"]:
+                if col in display_df.columns:
+                    display_df[col] = pd.to_datetime(display_df[col], errors="coerce").dt.strftime("%Y-%m-%d")
+
+            # Put columns in whatever order you want to SEE them here:
+            preferred_order = [
+                "Date",
+                "Day",
+                "Weight (kg)",
+                "Calories Eaten (kcal)",
+                "Exercise Burn (kcal)",
+                "Daily Deficit (kcal)",
+                "Goal (kg)",
+            ]
+            # Keep any other columns at the end automatically
+            remaining_cols = [c for c in display_df.columns if c not in preferred_order]
+            final_order = [c for c in preferred_order if c in display_df.columns] + remaining_cols
+
             edited_df = st.data_editor(
-                display_df,
+                display_df[final_order],
                 num_rows="dynamic",
                 width="stretch",
+                disabled=["Day"],
                 key="gsheet_editor"
             )
 
             if st.button("🔄 Sync Changes to Sheet"):
                 with st.spinner("Updating Google Sheet..."):
-                    save_log(edited_df)
+                    # Restore the original Google Sheet column order before saving
+                    save_log(edited_df.drop(columns=["Day"])[df_log.columns])
                 st.success("Google Sheet updated!")
                 st.rerun()

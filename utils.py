@@ -449,8 +449,8 @@ def build_weight_vs_goal_chart(
         )
         layers.append(old_goals_line)
 
-    chart_width = max(900, len(df_sorted) * 60)
-    return alt.layer(*layers).properties(width=chart_width, height=420)
+    chart_width = max(340, len(df_sorted) * 28)
+    return alt.layer(*layers).properties(width=chart_width, height=280)
 
 
 def build_deficit_scatter_chart(
@@ -494,5 +494,5 @@ def build_deficit_scatter_chart(
         .encode(y="y:Q")
     )
 
-    chart_width = max(900, len(plot_df) * 60)
-    return (points + zero_line).properties(width=chart_width, height=420)
+    chart_width = max(340, len(plot_df) * 28)
+    return (points + zero_line).properties(width=chart_width, height=280)
