@@ -403,8 +403,8 @@ with tab_progress:
 
             # Put columns in whatever order you want to SEE them here:
             preferred_order = [
-                "Date",
                 "Day",
+                "Date",
                 "Weight (kg)",
                 "Calories Eaten (kcal)",
                 "Exercise Burn (kcal)",
