@@ -2,6 +2,7 @@ from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
 import altair as alt
+import numpy as np
 from streamlit_gsheets import GSheetsConnection
 
 KCAL_PER_KG = 7716.0
@@ -417,7 +418,15 @@ def get_progress_summary(df_log: pd.DataFrame) -> dict:
 def build_weight_vs_goal_chart(df, x_col, y_col, goal_col):
     df_sorted = df.copy()
     df_sorted[x_col] = pd.to_datetime(df_sorted[x_col], errors="coerce")
-    df_sorted = df_sorted.dropna(subset=[x_col]).sort_values(x_col)
+    df_sorted = df_sorted.dropna(subset=[x_col]).sort_values(x_col).reset_index(drop=True)
+
+    # Most recent goal weight entered
+    valid_goals = df_sorted[goal_col].dropna()
+    current_goal = float(valid_goals.iloc[-1])
+
+    # All other unique goal weights ever entered (rounded slightly to avoid float duplicates like 70.0 vs 70.0000001)
+    all_unique_goals = sorted({round(float(g), 2) for g in valid_goals})
+    past_goals = [g for g in all_unique_goals if abs(g - current_goal) > 1e-4]
 
     chart_width = max(300, len(df_sorted) * 18)
 
@@ -432,20 +441,37 @@ def build_weight_vs_goal_chart(df, x_col, y_col, goal_col):
         ),
     )
 
-    # Dynamic y-axis padding so the line & goal are framed cleanly
+    # Dynamic y-axis padding so the weight & all goal lines are framed cleanly
     y_min = min(df_sorted[y_col].min(), df_sorted[goal_col].min()) - 1
     y_max = max(df_sorted[y_col].max(), df_sorted[goal_col].max()) + 1
     y_scale = alt.Scale(domain=[y_min, y_max])
 
-    # Target goal line (solid green)
-    goal_line = (
-        alt.Chart(df_sorted)
-        .mark_line(color="#2ecc71", strokeWidth=2)
+    layers = []
+
+    # Previous goal weight(s) — dashed horizontal lines spanning the chart
+    if past_goals:
+        past_goals_df = pd.DataFrame({"goal": past_goals})
+        old_goal_lines = (
+            alt.Chart(past_goals_df)
+            .mark_rule(color="#2ecc71", strokeWidth=1.5, strokeDash=[5, 4], opacity=0.6)
+            .encode(
+                y=alt.Y("goal:Q", scale=y_scale),
+                tooltip=[alt.Tooltip("goal:Q", title="Previous Goal (kg)", format=".1f")],
+            )
+        )
+        layers.append(old_goal_lines)
+
+    # Current active goal weight — solid green horizontal line
+    current_goal_df = pd.DataFrame({"goal": [current_goal]})
+    current_goal_line = (
+        alt.Chart(current_goal_df)
+        .mark_rule(color="#2ecc71", strokeWidth=2)
         .encode(
-            x=x_encoding,
-            y=alt.Y(f"{goal_col}:Q", scale=y_scale, title="Weight (kg)"),
+            y=alt.Y("goal:Q", scale=y_scale, title="Weight (kg)"),
+            tooltip=[alt.Tooltip("goal:Q", title="Current Goal (kg)", format=".1f")],
         )
     )
+    layers.append(current_goal_line)
 
     # Logged weight line
     weight_line = (
@@ -456,8 +482,9 @@ def build_weight_vs_goal_chart(df, x_col, y_col, goal_col):
             y=alt.Y(f"{y_col}:Q", scale=y_scale),
         )
     )
+    layers.append(weight_line)
 
-    # Tappable weight dots with bubble tooltip (no day of week)
+    # Tappable weight dots with bubble tooltip
     weight_points = (
         alt.Chart(df_sorted)
         .mark_circle(size=75, color="#3b82f6")
@@ -467,12 +494,14 @@ def build_weight_vs_goal_chart(df, x_col, y_col, goal_col):
             tooltip=[
                 alt.Tooltip(f"{x_col}:T", title="Date", format="%d/%m/%Y"),
                 alt.Tooltip(f"{y_col}:Q", title="Weight (kg)", format=".2f"),
+                alt.Tooltip(f"{goal_col}:Q", title="Goal Logged (kg)", format=".1f"),
             ],
         )
     )
+    layers.append(weight_points)
 
     return (
-        alt.layer(goal_line, weight_line, weight_points)
+        alt.layer(*layers)
         .properties(width=chart_width, height=180)
         .configure_view(strokeWidth=0)
     )
@@ -530,63 +559,77 @@ def build_weight_projection_chart(df, x_col="Date", y_col="Weight (kg)", goal_co
     if len(df_sorted) < 2:
         return None
 
-    # Use only the last 30 days of logged data
+    # Use last 30 days of logged data
     latest_date = df_sorted[x_col].iloc[-1]
     cutoff_date = latest_date - pd.Timedelta(days=lookback_days)
     recent_df = df_sorted[df_sorted[x_col] >= cutoff_date].copy()
 
-    # Fall back to all logged points if fewer than 2 exist in the last 30 days
     if len(recent_df) < 2:
         recent_df = df_sorted.copy()
 
     start_date = recent_df[x_col].iloc[0]
     recent_df["day_num"] = (recent_df[x_col] - start_date).dt.days
 
-    x = recent_df["day_num"].values
-    y = recent_df[y_col].values
+    x = recent_df["day_num"].values.astype(float)
+    y = recent_df[y_col].values.astype(float)
 
     latest_day = x[-1]
     latest_weight = float(y[-1])
     latest_goal = float(recent_df[goal_col].dropna().iloc[-1])
 
-    # Linear regression on the last 30 days
+    # Estimate current daily rate (kg/day) & daily noise (std of residuals)
     slope, intercept = np.polyfit(x, y, 1)
+    residuals = y - (slope * x + intercept)
+    daily_std = float(np.std(residuals)) if len(residuals) > 2 else 0.3
+    daily_std = max(0.15, min(daily_std, 1.5))  # keep band visually sensible
 
-    # Maintenance check: already at or below goal weight
-    at_goal = latest_weight <= latest_goal + 0.1
+    at_goal = latest_weight <= latest_goal + 0.5
 
     if at_goal:
-        # Flat plateau projection for the next 30 days (maintenance)
-        end_day = latest_day + 30
-        proj_days = np.arange(0, end_day + 1)
-        proj_weights = np.where(proj_days <= latest_day, slope * proj_days + intercept, latest_goal)
+        # Maintenance plateau with natural ±daily fluctuation band
+        horizon = 30
+        future_days = np.arange(0, horizon + 1)
+        proj_weights = np.full_like(future_days, latest_goal, dtype=float)
+        uncertainty = np.full_like(future_days, daily_std, dtype=float)
     elif slope < -1e-4:
-        # Stop exactly where the line hits goal weight (capped at 365 days out)
-        goal_day = (latest_goal - intercept) / slope
-        end_day = min(int(np.ceil(goal_day)), latest_day + 365)
-        proj_days = np.arange(0, end_day + 1)
-        # Clamp so the line stops cleanly at the goal weight and never goes below
-        proj_weights = np.maximum(latest_goal, slope * proj_days + intercept)
-    else:
-        # Flat or trending up: look ahead 30 days without dropping below goal
-        end_day = latest_day + 30
-        proj_days = np.arange(0, end_day + 1)
-        proj_weights = np.maximum(latest_goal, slope * proj_days + intercept)
+        # Exponential decay toward goal weight (models metabolic slowdown as weight drops)
+        # W(t) = goal + (W0 - goal) * exp(-k * t)
+        gap = latest_weight - latest_goal
+        # Match initial slope at t=0: -k * gap = slope  ->  k = -slope / gap
+        k = max(0.002, min(-slope / max(gap, 0.5), 0.15))
 
+        # Project until within 0.2 kg of goal (capped between 30 and 240 days)
+        days_to_near_goal = int(np.ceil(np.log(max(gap / 0.2, 1.1)) / k))
+        horizon = max(30, min(days_to_near_goal, 240))
+        future_days = np.arange(0, horizon + 1)
+
+        proj_weights = latest_goal + gap * np.exp(-k * future_days)
+        # Uncertainty widens gradually over time (sqrt(t) random-walk growth)
+        uncertainty = daily_std * (1.0 + 0.12 * np.sqrt(future_days))
+    else:
+        # Flat or trending up: gentle drift forward capped at goal
+        horizon = 30
+        future_days = np.arange(0, horizon + 1)
+        proj_weights = np.maximum(latest_goal, latest_weight + slope * future_days)
+        uncertainty = daily_std * (1.0 + 0.15 * np.sqrt(future_days))
+
+    proj_dates = [latest_date + pd.Timedelta(days=int(d)) for d in future_days]
     proj_df = pd.DataFrame({
-        x_col: [start_date + pd.Timedelta(days=int(d)) for d in proj_days],
+        x_col: proj_dates,
         "Projected Weight (kg)": proj_weights,
+        "Lower Bound (kg)": np.maximum(latest_goal, proj_weights - uncertainty),
+        "Upper Bound (kg)": proj_weights + uncertainty,
     })
 
     goal_df = pd.DataFrame({
-        x_col: [start_date, start_date + pd.Timedelta(days=int(end_day))],
+        x_col: [start_date, proj_dates[-1]],
         goal_col: [latest_goal, latest_goal],
     })
 
-    chart_width = max(320, min(900, len(proj_df) * 6))
+    chart_width = max(320, min(900, (len(recent_df) + horizon) * 6))
 
-    y_min = min(y.min(), latest_goal) - 0.5
-    y_max = max(y.max(), latest_goal, proj_weights.max()) + 0.5
+    y_min = min(y.min(), latest_goal, proj_df["Lower Bound (kg)"].min()) - 0.5
+    y_max = max(y.max(), latest_goal, proj_df["Upper Bound (kg)"].max()) + 0.5
     y_scale = alt.Scale(domain=[y_min, y_max])
 
     x_axis = alt.Axis(
@@ -605,15 +648,27 @@ def build_weight_projection_chart(df, x_col="Date", y_col="Weight (kg)", goal_co
         )
     )
 
+    confidence_band = (
+        alt.Chart(proj_df)
+        .mark_area(color="#f59e0b", opacity=0.18)
+        .encode(
+            x=alt.X(f"{x_col}:T", axis=x_axis),
+            y=alt.Y("Lower Bound (kg):Q", scale=y_scale),
+            y2="Upper Bound (kg):Q",
+        )
+    )
+
     proj_line = (
         alt.Chart(proj_df)
-        .mark_line(color="#f59e0b", strokeWidth=2, strokeDash=[5, 4])
+        .mark_line(color="#f59e0b", strokeWidth=2.5, strokeDash=[5, 4])
         .encode(
             x=alt.X(f"{x_col}:T", axis=x_axis),
             y=alt.Y("Projected Weight (kg):Q", scale=y_scale),
             tooltip=[
                 alt.Tooltip(f"{x_col}:T", title="Date", format="%d/%m/%Y"),
                 alt.Tooltip("Projected Weight (kg):Q", title="Projected (kg)", format=".2f"),
+                alt.Tooltip("Lower Bound (kg):Q", title="Best Case (kg)", format=".2f"),
+                alt.Tooltip("Upper Bound (kg):Q", title="Upper Range (kg)", format=".2f"),
             ],
         )
     )
@@ -632,7 +687,7 @@ def build_weight_projection_chart(df, x_col="Date", y_col="Weight (kg)", goal_co
     )
 
     return (
-        alt.layer(goal_line, proj_line, actual_points)
+        alt.layer(goal_line, confidence_band, proj_line, actual_points)
         .properties(width=chart_width, height=220)
         .configure_view(strokeWidth=0)
     )

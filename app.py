@@ -226,32 +226,34 @@ with tab_log:
         diff = wk["diff"]
 
         st.divider()
-        days_left_wk = gt["days_left_in_week"]
-        rem_wk_kcal = gt["rem_week_deficit_needed"]
-        rem_day_kcal = gt["rem_week_daily_needed"]
+        if gt is not None and not gt.get("expired"):
+            days_left_wk = gt["days_left_in_week"]
+            rem_wk_kcal = gt["rem_week_deficit_needed"]
+            rem_day_kcal = gt["rem_week_daily_needed"]
 
-        r1, r2, r3 = st.columns(3)
-        r1.metric(
-            "Deficit So Far This Week",
-            f"{gt['week_deficit_so_far']:,.0f} kcal",
-            delta=f"{wk['days_logged']} of 7 days logged",
-            delta_color="off",
-        )
-        r2.metric(
-            "Still to Burn This Week",
-            f"{max(0.0, rem_wk_kcal):,.0f} kcal",
-            delta="Weekly target hit!" if rem_wk_kcal <= 0 else f"{days_left_wk} day{'s' if days_left_wk != 1 else ''} left in week",
-            delta_color="normal" if rem_wk_kcal <= 0 else "off",
-        )
-        r3.metric(
-            "Remaining Daily Deficit Needed",
-            f"{max(0.0, rem_day_kcal):,.0f} kcal/day" if days_left_wk > 0 else "Last day of week",
-            delta=f"vs {gt['req_daily_deficit']:,.0f} kcal/day baseline" if days_left_wk > 0 else f"{rem_wk_kcal:+,.0f} kcal vs target",
-            delta_color="off" if days_left_wk > 0 else ("normal" if rem_wk_kcal <= 0 else "inverse"),
-        )
+            r1, r2, r3 = st.columns(3)
+            r1.metric(
+                "Deficit So Far This Week",
+                f"{gt['week_deficit_so_far']:,.0f} kcal",
+                delta=f"{wk['days_logged']} of 7 days logged",
+                delta_color="off",
+            )
+            r2.metric(
+                "Still to Burn This Week",
+                f"{max(0.0, rem_wk_kcal):,.0f} kcal",
+                delta="Weekly target hit!" if rem_wk_kcal <= 0 else f"{days_left_wk} day{'s' if days_left_wk != 1 else ''} left in week",
+                delta_color="normal" if rem_wk_kcal <= 0 else "off",
+            )
+            r3.metric(
+                "Remaining Daily Deficit Needed",
+                f"{max(0.0, rem_day_kcal):,.0f} kcal/day" if days_left_wk > 0 else "Last day of week",
+                delta=f"vs {gt['req_daily_deficit']:,.0f} kcal/day baseline" if days_left_wk > 0 else f"{rem_wk_kcal:+,.0f} kcal vs target",
+                delta_color="off" if days_left_wk > 0 else ("normal" if rem_wk_kcal <= 0 else "inverse"),
+            )
 
         if gt is not None and gt.get("expired"):
-            st.warning(f"Target goal date (**{goal_date.strftime('%b %d, %Y')}**) has passed, with **{abs(diff):.1f} kg** remaining.")
+            with st.container(border=True):
+                st.markdown(f"### Target goal date has passed, with **{abs(diff):.1f} kg** remaining.")
         elif gt is not None:
             on_track = gt["on_time"]
             with st.container(border=True):
@@ -348,12 +350,6 @@ with tab_progress:
 
         view_mode = st.radio(
             "Chart View",
-            ["Daily Plots", "Weekly Averages & Totals (Mon–Sun)"],
-            horizontal=True
-        )
-
-        view_mode = st.radio(
-            "Chart View",
             ["Daily", "Weekly", "Monthly"],
             horizontal=True
         )
@@ -438,6 +434,16 @@ with tab_progress:
             display_mo = monthly_df.copy()
             display_mo["Date"] = display_mo["Date"].dt.strftime("%Y-%m")
             st.dataframe(display_mo.round(2), width="stretch", hide_index=True)
+
+        # --- WEIGHT PROJECTION CHART (Always visible below the active view) ---
+        st.divider()
+        st.markdown("#### 30-Day Trend & Goal Projection")
+        st.caption("Dashed orange = linear trend from the last 30 days; plateaus once within 0.5 kg of goal.")
+        proj_chart = build_weight_projection_chart(df_log, "Date", "Weight (kg)", "Goal (kg)")
+        if proj_chart is not None:
+            show_scrollable_chart(proj_chart, height=280)
+        else:
+            st.info("Log at least 2 days to generate a weight projection.")
 
         # --- EDITABLE DAILY LOG ---
         st.divider()
