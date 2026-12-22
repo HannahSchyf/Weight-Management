@@ -141,6 +141,8 @@ def calculate_body_metrics(
     tdee = bmr * MULTIPLIERS[activity_label]
     height_m = height_cm / 100.0
     bmi = weight_kg / (height_m ** 2)
+    min_healthy_weight = 18.5 * (height_m ** 2)
+    max_healthy_weight = 24.9 * (height_m ** 2)
 
     if bmi < 18.5:
         bmi_category = "Underweight"
@@ -160,7 +162,9 @@ def calculate_body_metrics(
         "tdee": tdee,
         "bmi": bmi,
         "bmi_category": bmi_category,
-        "bmi_status": bmi_status
+        "bmi_status": bmi_status,
+        "min_healthy_weight": min_healthy_weight,
+        "max_healthy_weight": max_healthy_weight
     }
 
 
@@ -410,65 +414,68 @@ def get_progress_summary(df_log: pd.DataFrame) -> dict:
     }
 
 
-def build_weight_vs_goal_chart(
-    df: pd.DataFrame,
-    x_col: str,
-    weight_col: str,
-    goal_col: str
-) -> alt.Chart:
-    """Builds a scatter plot of logged weight with dashed old goals and a solid latest goal line."""
-    y_min = float(df[goal_col].min()) - 2.0
-    y_max = float(max(df[weight_col].max(), df[goal_col].max())) + 2.0
-
-    df_sorted = df.sort_values(x_col)
-    latest_goal = float(df_sorted[goal_col].dropna().iloc[-1])
-    old_goals = [
-        float(g) for g in df_sorted[goal_col].dropna().unique()
-        if round(float(g), 2) != round(latest_goal, 2)
-    ]
-
-    points = (
-        alt.Chart(df_sorted)
-        .mark_circle(size=90, color="#2E86DE")
-        .encode(
-            x=alt.X(f"{x_col}:T", title=x_col),
-            y=alt.Y(
-                f"{weight_col}:Q",
-                scale=alt.Scale(domain=[y_min, y_max]),
-                title="Weight (kg)"
-            ),
-            tooltip=[
-                alt.Tooltip(f"{x_col}:T", title=x_col),
-                alt.Tooltip(f"{weight_col}:Q", format=".2f", title="Weight (kg)"),
-                alt.Tooltip(f"{goal_col}:Q", format=".2f", title="Goal (kg)")
-            ]
-        )
-    )
-
-    current_goal_line = (
-        alt.Chart(pd.DataFrame({goal_col: [latest_goal]}))
-        .mark_rule(color="#2ECC71", size=2)
-        .encode(
-            y=alt.Y(f"{goal_col}:Q"),
-            tooltip=[alt.Tooltip(f"{goal_col}:Q", format=".2f", title="Current Goal (kg)")]
-        )
-    )
-
-    layers = [points, current_goal_line]
-
-    if old_goals:
-        old_goals_line = (
-            alt.Chart(pd.DataFrame({goal_col: old_goals}))
-            .mark_rule(color="#2ECC71", strokeDash=[6, 4], opacity=0.55, size=1.5)
-            .encode(
-                y=alt.Y(f"{goal_col}:Q"),
-                tooltip=[alt.Tooltip(f"{goal_col}:Q", format=".2f", title="Previous Goal (kg)")]
-            )
-        )
-        layers.append(old_goals_line)
+def build_weight_vs_goal_chart(df, x_col, y_col, goal_col):
+    df_sorted = df.copy()
+    df_sorted[x_col] = pd.to_datetime(df_sorted[x_col], errors="coerce")
+    df_sorted = df_sorted.dropna(subset=[x_col]).sort_values(x_col)
 
     chart_width = max(300, len(df_sorted) * 18)
-    return alt.layer(*layers).properties(width=chart_width, height=180)
+
+    # Consistent DD/MM x-axis with no day-of-week names
+    x_encoding = alt.X(
+        f"{x_col}:T",
+        axis=alt.Axis(
+            title=None,
+            format="%d/%m",       # e.g., 10/12 (10th of December)
+            labelAngle=-45,
+            tickCount="day" if len(df_sorted) <= 20 else 10,
+        ),
+    )
+
+    # Dynamic y-axis padding so the line & goal are framed cleanly
+    y_min = min(df_sorted[y_col].min(), df_sorted[goal_col].min()) - 1
+    y_max = max(df_sorted[y_col].max(), df_sorted[goal_col].max()) + 1
+    y_scale = alt.Scale(domain=[y_min, y_max])
+
+    # Target goal line (solid green)
+    goal_line = (
+        alt.Chart(df_sorted)
+        .mark_line(color="#2ecc71", strokeWidth=2)
+        .encode(
+            x=x_encoding,
+            y=alt.Y(f"{goal_col}:Q", scale=y_scale, title="Weight (kg)"),
+        )
+    )
+
+    # Logged weight line
+    weight_line = (
+        alt.Chart(df_sorted)
+        .mark_line(color="#3b82f6", strokeWidth=2)
+        .encode(
+            x=x_encoding,
+            y=alt.Y(f"{y_col}:Q", scale=y_scale),
+        )
+    )
+
+    # Tappable weight dots with bubble tooltip (no day of week)
+    weight_points = (
+        alt.Chart(df_sorted)
+        .mark_circle(size=75, color="#3b82f6")
+        .encode(
+            x=x_encoding,
+            y=alt.Y(f"{y_col}:Q", scale=y_scale),
+            tooltip=[
+                alt.Tooltip(f"{x_col}:T", title="Date", format="%d/%m/%Y"),
+                alt.Tooltip(f"{y_col}:Q", title="Weight (kg)", format=".2f"),
+            ],
+        )
+    )
+
+    return (
+        alt.layer(goal_line, weight_line, weight_points)
+        .properties(width=chart_width, height=180)
+        .configure_view(strokeWidth=0)
+    )
 
 
 def build_deficit_scatter_chart(
@@ -514,3 +521,118 @@ def build_deficit_scatter_chart(
 
     chart_width = max(300, len(plot_df) * 18)
     return (points + zero_line).properties(width=chart_width, height=180)
+
+def build_weight_projection_chart(df, x_col="Date", y_col="Weight (kg)", goal_col="Goal (kg)", lookback_days=30):
+    df_sorted = df.copy()
+    df_sorted[x_col] = pd.to_datetime(df_sorted[x_col], errors="coerce")
+    df_sorted = df_sorted.dropna(subset=[x_col, y_col]).sort_values(x_col)
+
+    if len(df_sorted) < 2:
+        return None
+
+    # Use only the last 30 days of logged data
+    latest_date = df_sorted[x_col].iloc[-1]
+    cutoff_date = latest_date - pd.Timedelta(days=lookback_days)
+    recent_df = df_sorted[df_sorted[x_col] >= cutoff_date].copy()
+
+    # Fall back to all logged points if fewer than 2 exist in the last 30 days
+    if len(recent_df) < 2:
+        recent_df = df_sorted.copy()
+
+    start_date = recent_df[x_col].iloc[0]
+    recent_df["day_num"] = (recent_df[x_col] - start_date).dt.days
+
+    x = recent_df["day_num"].values
+    y = recent_df[y_col].values
+
+    latest_day = x[-1]
+    latest_weight = float(y[-1])
+    latest_goal = float(recent_df[goal_col].dropna().iloc[-1])
+
+    # Linear regression on the last 30 days
+    slope, intercept = np.polyfit(x, y, 1)
+
+    # Maintenance check: already at or below goal weight
+    at_goal = latest_weight <= latest_goal + 0.1
+
+    if at_goal:
+        # Flat plateau projection for the next 30 days (maintenance)
+        end_day = latest_day + 30
+        proj_days = np.arange(0, end_day + 1)
+        proj_weights = np.where(proj_days <= latest_day, slope * proj_days + intercept, latest_goal)
+    elif slope < -1e-4:
+        # Stop exactly where the line hits goal weight (capped at 365 days out)
+        goal_day = (latest_goal - intercept) / slope
+        end_day = min(int(np.ceil(goal_day)), latest_day + 365)
+        proj_days = np.arange(0, end_day + 1)
+        # Clamp so the line stops cleanly at the goal weight and never goes below
+        proj_weights = np.maximum(latest_goal, slope * proj_days + intercept)
+    else:
+        # Flat or trending up: look ahead 30 days without dropping below goal
+        end_day = latest_day + 30
+        proj_days = np.arange(0, end_day + 1)
+        proj_weights = np.maximum(latest_goal, slope * proj_days + intercept)
+
+    proj_df = pd.DataFrame({
+        x_col: [start_date + pd.Timedelta(days=int(d)) for d in proj_days],
+        "Projected Weight (kg)": proj_weights,
+    })
+
+    goal_df = pd.DataFrame({
+        x_col: [start_date, start_date + pd.Timedelta(days=int(end_day))],
+        goal_col: [latest_goal, latest_goal],
+    })
+
+    chart_width = max(320, min(900, len(proj_df) * 6))
+
+    y_min = min(y.min(), latest_goal) - 0.5
+    y_max = max(y.max(), latest_goal, proj_weights.max()) + 0.5
+    y_scale = alt.Scale(domain=[y_min, y_max])
+
+    x_axis = alt.Axis(
+        title=None,
+        format="%d/%m",
+        labelAngle=-45,
+        tickCount=8,
+    )
+
+    goal_line = (
+        alt.Chart(goal_df)
+        .mark_line(color="#2ecc71", strokeWidth=2)
+        .encode(
+            x=alt.X(f"{x_col}:T", axis=x_axis),
+            y=alt.Y(f"{goal_col}:Q", scale=y_scale, title="Weight (kg)"),
+        )
+    )
+
+    proj_line = (
+        alt.Chart(proj_df)
+        .mark_line(color="#f59e0b", strokeWidth=2, strokeDash=[5, 4])
+        .encode(
+            x=alt.X(f"{x_col}:T", axis=x_axis),
+            y=alt.Y("Projected Weight (kg):Q", scale=y_scale),
+            tooltip=[
+                alt.Tooltip(f"{x_col}:T", title="Date", format="%d/%m/%Y"),
+                alt.Tooltip("Projected Weight (kg):Q", title="Projected (kg)", format=".2f"),
+            ],
+        )
+    )
+
+    actual_points = (
+        alt.Chart(recent_df)
+        .mark_circle(size=65, color="#3b82f6")
+        .encode(
+            x=alt.X(f"{x_col}:T", axis=x_axis),
+            y=alt.Y(f"{y_col}:Q", scale=y_scale),
+            tooltip=[
+                alt.Tooltip(f"{x_col}:T", title="Date", format="%d/%m/%Y"),
+                alt.Tooltip(f"{y_col}:Q", title="Weight (kg)", format=".2f"),
+            ],
+        )
+    )
+
+    return (
+        alt.layer(goal_line, proj_line, actual_points)
+        .properties(width=chart_width, height=220)
+        .configure_view(strokeWidth=0)
+    )

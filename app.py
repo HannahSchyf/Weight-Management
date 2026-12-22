@@ -15,7 +15,8 @@ from utils import (
     upsert_daily_entry,
     build_weight_vs_goal_chart,
     build_deficit_scatter_chart,
-    aggregate_monthly
+    aggregate_monthly,
+    build_weight_projection_chart,
 )
 
 st.set_page_config(
@@ -155,6 +156,11 @@ with tab_log:
     p3.metric("BMI", f"{body_metrics['bmi']:.1f}")
 
     bmi_msg = f"**BMI:** {body_metrics['bmi_category']} ({body_metrics['bmi']:.1f})"
+    if body_metrics["bmi"] < 18.5:
+        bmi_msg += f" · Min healthy weight: **{body_metrics['min_healthy_weight']:.1f} kg**"
+    elif body_metrics["bmi"] >= 25.0:
+        bmi_msg += f" · Max healthy weight: **{body_metrics['max_healthy_weight']:.1f} kg**"
+
     if body_metrics["bmi_status"] == "info":
         st.info(bmi_msg)
     elif body_metrics["bmi_status"] == "success":
@@ -176,12 +182,28 @@ with tab_log:
         daily_steps=daily_steps
     )
 
-    # --- TODAY'S SNAPSHOT ---
+    in_maintenance = abs(current_weight - goal_weight) <= 0.5
 
-    d1, d2, d3 = st.columns(3)
-    d1.metric("Daily Intake", f"{daily_calories:,.0f} kcal")
-    d2.metric("Total Daily Burn", f"{daily_res['total_daily_burn']:,.0f} kcal")
-    d3.metric("Net Daily Deficit", f"{daily_res['daily_deficit']:+,.0f} kcal")
+    # --- TODAY'S SNAPSHOT ---
+    if in_maintenance:
+        cals_remaining = daily_res["total_daily_burn"] - daily_calories
+        d1, d2, d3, d4 = st.columns(4)
+        d1.metric("Daily Intake", f"{daily_calories:,.0f} kcal")
+        d2.metric("Total Daily Burn", f"{daily_res['total_daily_burn']:,.0f} kcal")
+        d3.metric("Net Daily Deficit", f"{daily_res['daily_deficit']:+,.0f} kcal")
+        d4.metric(
+            "Calories Still to Eat",
+            f"{max(0.0, cals_remaining):,.0f} kcal",
+            delta="Maintenance hit!" if cals_remaining <= 0 else None,
+            delta_color="normal",
+        )
+        with st.container(border=True):
+            st.markdown(f"#### Maintenance Mode — You've reached your goal weight.")
+    else:
+        d1, d2, d3 = st.columns(3)
+        d1.metric("Daily Intake", f"{daily_calories:,.0f} kcal")
+        d2.metric("Total Daily Burn", f"{daily_res['total_daily_burn']:,.0f} kcal")
+        d3.metric("Net Daily Deficit", f"{daily_res['daily_deficit']:+,.0f} kcal")
 
     # --- CURRENT WEEK INSIGHTS (MONDAY TO ENTRY DATE) ---
     wk = get_current_week_insights(
@@ -199,51 +221,50 @@ with tab_log:
     )
 
 # --- GOAL DATE PACE & WEEKLY DEFICIT ALIGNMENT ---
-    gt = wk["goal_timeline"]
-    diff = wk["diff"]
+    if not in_maintenance:
+        gt = wk["goal_timeline"]
+        diff = wk["diff"]
 
-    st.divider()
-    days_left_wk = gt["days_left_in_week"]
-    rem_wk_kcal = gt["rem_week_deficit_needed"]
-    rem_day_kcal = gt["rem_week_daily_needed"]
+        st.divider()
+        days_left_wk = gt["days_left_in_week"]
+        rem_wk_kcal = gt["rem_week_deficit_needed"]
+        rem_day_kcal = gt["rem_week_daily_needed"]
 
-    r1, r2, r3 = st.columns(3)
-    r1.metric(
-        "Deficit So Far This Week",
-        f"{gt['week_deficit_so_far']:,.0f} kcal",
-        delta=f"{wk['days_logged']} of 7 days logged",
-        delta_color="off",
-    )
-    r2.metric(
-        "Still to Burn This Week",
-        f"{max(0.0, rem_wk_kcal):,.0f} kcal",
-        delta="Weekly target hit!" if rem_wk_kcal <= 0 else f"{days_left_wk} day{'s' if days_left_wk != 1 else ''} left in week",
-        delta_color="normal" if rem_wk_kcal <= 0 else "off",
-    )
-    r3.metric(
-        "Remaining Daily Deficit Needed",
-        f"{max(0.0, rem_day_kcal):,.0f} kcal/day" if days_left_wk > 0 else "Last day of week",
-        delta=f"vs {gt['req_daily_deficit']:,.0f} kcal/day baseline" if days_left_wk > 0 else f"{rem_wk_kcal:+,.0f} kcal vs target",
-        delta_color="off" if days_left_wk > 0 else ("normal" if rem_wk_kcal <= 0 else "inverse"),
-    )
+        r1, r2, r3 = st.columns(3)
+        r1.metric(
+            "Deficit So Far This Week",
+            f"{gt['week_deficit_so_far']:,.0f} kcal",
+            delta=f"{wk['days_logged']} of 7 days logged",
+            delta_color="off",
+        )
+        r2.metric(
+            "Still to Burn This Week",
+            f"{max(0.0, rem_wk_kcal):,.0f} kcal",
+            delta="Weekly target hit!" if rem_wk_kcal <= 0 else f"{days_left_wk} day{'s' if days_left_wk != 1 else ''} left in week",
+            delta_color="normal" if rem_wk_kcal <= 0 else "off",
+        )
+        r3.metric(
+            "Remaining Daily Deficit Needed",
+            f"{max(0.0, rem_day_kcal):,.0f} kcal/day" if days_left_wk > 0 else "Last day of week",
+            delta=f"vs {gt['req_daily_deficit']:,.0f} kcal/day baseline" if days_left_wk > 0 else f"{rem_wk_kcal:+,.0f} kcal vs target",
+            delta_color="off" if days_left_wk > 0 else ("normal" if rem_wk_kcal <= 0 else "inverse"),
+        )
 
-    if abs(diff) < 0.05:
-        st.balloons()
-        st.success("You're right at your goal weight!")
-    elif gt is not None and gt.get("expired"):
-        st.warning(f"Target goal date (**{goal_date.strftime('%b %d, %Y')}**) has passed, with **{abs(diff):.1f} kg** remaining.")
-    elif gt is not None:
-        gap_wk = gt["weekly_deficit_gap"]
-        gap_day = gt["daily_deficit_gap"]
-        on_track = gt["on_time"]
-
-        with st.container(border=True):
-            finish_str = gt["projected_finish_date"].strftime("%b %d, %Y") if gt["projected_finish_date"] else "Not losing"
-            if on_track:
-                st.markdown(f"#### On Track · Expected to reach target on {finish_str})")
-            else:
-                st.markdown(f"#### ⚠️ Behind Schedule · Expected to reach target on {finish_str})")
-
+        if gt is not None and gt.get("expired"):
+            st.warning(f"Target goal date (**{goal_date.strftime('%b %d, %Y')}**) has passed, with **{abs(diff):.1f} kg** remaining.")
+        elif gt is not None:
+            on_track = gt["on_time"]
+            with st.container(border=True):
+                if current_weight < goal_weight - 0.5:
+                    st.markdown(f"#### Below Goal Weight")
+                elif gt["projected_finish_date"] is None:
+                    st.markdown("#### ⚠️ Behind Schedule · Not currently trending down")
+                elif on_track:
+                    finish_str = gt["projected_finish_date"].strftime("%b %d, %Y")
+                    st.markdown(f"#### On Track · Expected to reach target on {finish_str}")
+                else:
+                    finish_str = gt["projected_finish_date"].strftime("%b %d, %Y")
+                    st.markdown(f"#### ⚠️ Behind Schedule · Expected to reach target on {finish_str}")
             # with st.expander("See More", expanded=False):
             #     c1, c2, c3 = st.columns(3)
             #     c1.metric(
