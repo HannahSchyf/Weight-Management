@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import streamlit as st
+import streamlit.components.v1 as components
 from utils import (
     MULTIPLIERS,
     calculate_daily_metrics,
@@ -20,6 +21,73 @@ st.set_page_config(
     page_icon="⚖️",
     layout="centered"
 )
+
+def show_scrollable_chart(chart, height=480):
+    html = f"""
+    <style>
+      body {{
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }}
+      .scroll-wrap {{
+        width: 100%;
+        overflow-x: scroll;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 8px;
+      }}
+      .scroll-wrap::-webkit-scrollbar {{
+        height: 10px;
+      }}
+      .scroll-wrap::-webkit-scrollbar-track {{
+        background: #f0f2f6;
+        border-radius: 5px;
+      }}
+      .scroll-wrap::-webkit-scrollbar-thumb {{
+        background: #9aa4b2;
+        border-radius: 5px;
+      }}
+    </style>
+    <div class="scroll-wrap">
+      {chart.to_html()}
+    </div>
+    """
+    components.html(html, height=height, scrolling=False)
+
+# st.markdown(
+#     """
+#     <style>
+#     /* Keep vertical page scrolling smooth over charts */
+#     .vega-embed, .vega-embed canvas, .vega-embed svg {
+#         touch-action: pan-x pan-y !important;
+#     }
+
+#     /* Always-visible horizontal scrollbar under every Altair chart */
+#     div[data-testid="stVegaLiteChart"] {
+#         overflow-x: scroll !important;
+#         overflow-y: hidden !important;
+#         -webkit-overflow-scrolling: touch;
+#         padding-bottom: 10px;
+#     }
+
+#     /* Style the scrollbar so it stays visible */
+#     div[data-testid="stVegaLiteChart"]::-webkit-scrollbar {
+#         height: 10px;
+#         -webkit-appearance: none;
+#     }
+#     div[data-testid="stVegaLiteChart"]::-webkit-scrollbar-track {
+#         background: #f0f2f6;
+#         border-radius: 5px;
+#     }
+#     div[data-testid="stVegaLiteChart"]::-webkit-scrollbar-thumb {
+#         background: #9aa4b2;
+#         border-radius: 5px;
+#     }
+#     </style>
+#     """,
+#     unsafe_allow_html=True,
+# )
 
 st.title("⚖️ Daily Weight & Goal Tracker")
 
@@ -55,11 +123,21 @@ with tab_log:
             value=defaults["goal_date"]
         )
 
-    w_col1, w_col2 = st.columns(2)
-    with w_col1:
+    goal_weight = st.number_input("Goal Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["goal"], step=0.1)
+
+    st.subheader("Today's Numbers")
+
+    t_col1, t_col2 = st.columns(2)
+    with t_col1:
         current_weight = st.number_input("Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["weight"], step=0.1)
-    with w_col2:
-        goal_weight = st.number_input("Goal Weight (kg)", min_value=30.0, max_value=300.0, value=defaults["goal"], step=0.1)
+    with t_col2:
+        daily_calories = st.number_input("Calories Eaten Today (kcal)", min_value=0, max_value=15000, value=defaults["intake"], step=5000)
+
+    a_col1, a_col2 = st.columns(2)
+    with a_col1:
+        daily_exercise = st.number_input("Exercise Burn Today (kcal)", min_value=0, max_value=10000, value=defaults["exercise"], step=100)
+    with a_col2:
+        daily_steps = st.number_input("Extra Steps Today", min_value=0, max_value=100000, value=defaults["steps"], step=500)
 
     body_metrics = calculate_body_metrics(
         sex=sex,
@@ -83,16 +161,6 @@ with tab_log:
         st.warning(bmi_msg)
     else:
         st.error(bmi_msg)
-
-    st.subheader("Today's Numbers")
-
-    daily_calories = st.number_input("Calories Eaten Today (kcal)", min_value=0, max_value=15000, value=defaults["intake"], step=25)
-
-    a_col1, a_col2 = st.columns(2)
-    with a_col1:
-        daily_exercise = st.number_input("Exercise Burn Today (kcal)", min_value=0, max_value=10000, value=defaults["exercise"], step=25)
-    with a_col2:
-        daily_steps = st.number_input("Extra Steps Today", min_value=0, max_value=100000, value=defaults["steps"], step=250)
 
     daily_res = calculate_daily_metrics(
         sex=sex,
@@ -170,44 +238,44 @@ with tab_log:
         with st.container(border=True):
             finish_str = gt["projected_finish_date"].strftime("%b %d, %Y") if gt["projected_finish_date"] else "Not losing"
             if on_track:
-                st.markdown(f"#### On Track for {goal_date.strftime('%b %d, %Y')} · `{gt['days_remaining']} days left`")
+                st.markdown(f"#### On Track · Expected to reach target on {finish_str})")
             else:
-                st.markdown(f"#### ⚠️ Behind Schedule · `{gt['days_remaining']} days left` (Est. {finish_str})")
+                st.markdown(f"#### ⚠️ Behind Schedule · Expected to reach target on {finish_str})")
 
-            with st.expander("See More", expanded=False):
-                c1, c2, c3 = st.columns(3)
-                c1.metric(
-                    "Current Weekly Deficit",
-                    f"{wk['projected_weekly_deficit']:,.0f} kcal",
-                    delta=f"Required: {gt['req_weekly_deficit']:,.0f} kcal/wk",
-                    delta_color="off",
-                )
-                c2.metric(
-                    "Weekly Shortfall" if gap_wk < 0 else "Weekly Buffer",
-                    f"{abs(gap_wk):,.0f} kcal/wk",
-                    delta=f"{gap_wk:+,.0f} kcal/wk",
-                    delta_color="normal",  # Negative = red, Positive = green
-                )
-                c3.metric(
-                    "Daily Adjustment Needed" if gap_day < 0 else "Daily Buffer",
-                    f"{abs(gap_day):,.0f} kcal/day",
-                    delta=f"{gap_day:+,.0f} kcal/day",
-                    delta_color="normal",  # Negative = red, Positive = green
-                )
+            # with st.expander("See More", expanded=False):
+            #     c1, c2, c3 = st.columns(3)
+            #     c1.metric(
+            #         "Current Weekly Deficit",
+            #         f"{wk['projected_weekly_deficit']:,.0f} kcal",
+            #         delta=f"Required: {gt['req_weekly_deficit']:,.0f} kcal/wk",
+            #         delta_color="off",
+            #     )
+            #     c2.metric(
+            #         "Weekly Shortfall" if gap_wk < 0 else "Weekly Buffer",
+            #         f"{abs(gap_wk):,.0f} kcal/wk",
+            #         delta=f"{gap_wk:+,.0f} kcal/wk",
+            #         delta_color="normal",  # Negative = red, Positive = green
+            #     )
+            #     c3.metric(
+            #         "Daily Adjustment Needed" if gap_day < 0 else "Daily Buffer",
+            #         f"{abs(gap_day):,.0f} kcal/day",
+            #         delta=f"{gap_day:+,.0f} kcal/day",
+            #         delta_color="normal",  # Negative = red, Positive = green
+            #     )
 
 
-    with st.expander("Current Week Insights", expanded=False):
-        st.caption(f"Live averages from Monday through **{entry_date.strftime('%A, %b %d')}** ({wk['days_logged']} day{'s' if wk['days_logged'] != 1 else ''} included).")
+    # with st.expander("Current Week Insights", expanded=False):
+    #     st.caption(f"Live averages from Monday through **{entry_date.strftime('%A, %b %d')}** ({wk['days_logged']} day{'s' if wk['days_logged'] != 1 else ''} included).")
 
-        w1, w2, w3 = st.columns(3)
-        w1.metric("Avg. Weight", f"{wk['avg_weight']:.2f} kg")
-        w2.metric("Avg. Daily Calories", f"{wk['avg_calories']:,.0f} kcal")
-        w3.metric("Avg. Daily Deficit", f"{wk['avg_deficit']:+,.0f} kcal")
+    #     w1, w2, w3 = st.columns(3)
+    #     w1.metric("Avg. Weight", f"{wk['avg_weight']:.2f} kg")
+    #     w2.metric("Avg. Daily Calories", f"{wk['avg_calories']:,.0f} kcal")
+    #     w3.metric("Avg. Daily Deficit", f"{wk['avg_deficit']:+,.0f} kcal")
 
-        w4, w5, w6 = st.columns(3)
-        w4.metric("Week Exercise Total", f"{wk['total_exercise']:,.0f} kcal")
-        w5.metric("Week Extra Steps", f"{wk['total_steps']:,.0f}")
-        w6.metric("Days Tracked", f"{wk['days_logged']} / 7")
+    #     w4, w5, w6 = st.columns(3)
+    #     w4.metric("Week Exercise Total", f"{wk['total_exercise']:,.0f} kcal")
+    #     w5.metric("Week Extra Steps", f"{wk['total_steps']:,.0f}")
+    #     w6.metric("Days Tracked", f"{wk['days_logged']} / 7")
 
     # --- THEORETICAL VS. ACTUAL WEIGHT METRICS ---
     if summary is not None:
@@ -266,15 +334,15 @@ with tab_progress:
             daily_df["Estimated Daily Loss (kg)"] = daily_df["Daily Deficit (kcal)"] / 7716.0
 
             st.markdown("#### Daily Weight vs. Goal (kg)")
-            st.caption("Blue dots = logged daily weight; dashed green line = goal weight.")
-            st.altair_chart(
+            st.caption("Blue dots = logged daily weight; solid green = current goal; dashed = previous goals.")
+            show_scrollable_chart(
                 build_weight_vs_goal_chart(daily_df, "Date", "Weight (kg)", "Goal (kg)"),
-                width="stretch"
+                height=480
             )
 
             st.markdown("#### Estimated Daily Weight Loss / Gain (kg)")
             st.caption("Above 0 = estimated weight loss (kg); below 0 = estimated weight gain (kg).")
-            st.altair_chart(
+            show_scrollable_chart(
                 build_deficit_scatter_chart(
                     daily_df,
                     x_col="Date",
@@ -282,7 +350,7 @@ with tab_progress:
                     y_title="Estimated Daily Loss (kg)",
                     val_format="+.3f"
                 ),
-                width="stretch"
+                height=480
             )
 
             st.markdown("#### Daily Calories Eaten vs. Exercise Burn (kcal)")
@@ -292,15 +360,15 @@ with tab_progress:
             weekly_df = get_weekly_aggregated_df(df_log).reset_index()
 
             st.markdown("#### Weekly Average Weight vs. Goal (kg)")
-            st.caption("Blue dots = weekly average weight; dashed green line = goal weight.")
-            st.altair_chart(
+            st.caption("Blue dots = weekly average weight; solid green = current goal; dashed = previous goals.")
+            show_scrollable_chart(
                 build_weight_vs_goal_chart(weekly_df, "Week Starting", "Avg Weight (kg)", "Goal (kg)"),
-                width="stretch"
+                height=480
             )
 
             st.markdown("#### Estimated Weekly Weight Loss / Gain (kg)")
             st.caption("Above 0 = estimated weight loss (kg); below 0 = estimated weight gain (kg).")
-            st.altair_chart(
+            show_scrollable_chart(
                 build_deficit_scatter_chart(
                     weekly_df,
                     x_col="Week Starting",
@@ -308,7 +376,7 @@ with tab_progress:
                     y_title="Estimated Weekly Loss (kg)",
                     val_format="+.2f"
                 ),
-                width="stretch"
+                height=480
             )
 
             st.markdown("#### Avg. Daily Calorie Intake (kcal)")
